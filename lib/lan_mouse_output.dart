@@ -23,7 +23,8 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
   static const _protocol = 'cheeseboard.v0';
   static const _heartbeatInterval = Duration(milliseconds: 250);
   static const _stallTimeout = Duration(seconds: 2);
-  static const _motionInterval = Duration(milliseconds: 16);
+  // Match the Android HID sender's default report cadence.
+  static const _motionInterval = Duration(milliseconds: 8);
   static const _maxMotionAge = Duration(milliseconds: 150);
   static const _retryDelays = [
     Duration(milliseconds: 250),
@@ -45,6 +46,7 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
   Timer? _motionTimer;
   int _generation = 0;
   Duration _lastReply = Duration.zero;
+  Duration? _lastMotionSent;
   Duration? _motionSince;
   double _dx = 0;
   double _dy = 0;
@@ -222,7 +224,15 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
         _pendingInput.length >= _motionWindow) {
       return;
     }
-    _motionTimer = Timer(_motionInterval, _flushMotion);
+    final last = _lastMotionSent;
+    final remaining = last == null
+        ? Duration.zero
+        : _motionInterval - (_clock.elapsed - last);
+    if (remaining <= Duration.zero) {
+      _flushMotion();
+    } else {
+      _motionTimer = Timer(remaining, _flushMotion);
+    }
   }
 
   void _flushMotion() {
@@ -232,6 +242,7 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
     if (since == null || _pendingInput.length >= _motionWindow) return;
     if (_clock.elapsed - since <= _maxMotionAge &&
         (_dx != 0 || _dy != 0 || _wheel != 0)) {
+      _lastMotionSent = _clock.elapsed;
       _input({
         'type': 'move',
         'dx': _dx.clamp(-4096, 4096),
@@ -291,6 +302,7 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
   void _closeSocket() {
     _heartbeat?.cancel();
     _heartbeat = null;
+    _lastMotionSent = null;
     _clearMotion();
     final subscription = _subscription;
     _subscription = null;

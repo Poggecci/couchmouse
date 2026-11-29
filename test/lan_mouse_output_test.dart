@@ -49,10 +49,11 @@ void main() {
       for (var i = 0; i < 100; i++) {
         output.move(dx: 1, dy: 2, wheel: 0);
       }
-      await _until(() => board.inputs.first.length == 2);
+      await _until(() => board.inputs.first.length == 3);
       expect(board.inputs.first, [
         {'type': 'buttons', 'mask': 1},
-        {'type': 'move', 'dx': 100, 'dy': 200, 'wheel': 0},
+        {'type': 'move', 'dx': 1, 'dy': 2, 'wheel': 0},
+        {'type': 'move', 'dx': 99, 'dy': 198, 'wheel': 0},
       ]);
       await Future<void>.delayed(const Duration(milliseconds: 350));
       expect(output.status, LanStatus.ready);
