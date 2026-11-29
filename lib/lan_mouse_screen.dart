@@ -10,6 +10,7 @@ import 'settings_providers.dart';
 import 'widgets/click_buttons.dart';
 import 'widgets/scroll_wheel.dart';
 import 'widgets/trackpad.dart';
+import 'widgets/web_connection_panel.dart';
 
 class LanMouseScreen extends ConsumerStatefulWidget {
   const LanMouseScreen({super.key});
@@ -63,6 +64,12 @@ class _LanMouseScreenState extends ConsumerState<LanMouseScreen>
     _output.disconnect();
   }
 
+  void _pair(String code) {
+    if (code.length != 8) return;
+    FocusScope.of(context).unfocus();
+    unawaited(_output.pair(code));
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -100,78 +107,77 @@ class _LanMouseScreenState extends ConsumerState<LanMouseScreen>
         ],
       ),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-          child: ready ? _buildMouse() : _buildConnection(),
-        ),
+        child: ready
+            ? Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                child: _buildMouse(),
+              )
+            : _buildConnection(),
       ),
     );
   }
 
   Widget _buildConnection() {
     final status = _output.status;
-    return Center(
-      child: SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(switch (status) {
-                LanStatus.connecting => 'Connecting to Cheese Board…',
-                LanStatus.pairing => 'Pair with Cheese Board',
-                LanStatus.awaitingApproval => 'Approve on your computer',
-                _ => 'Connect to Cheese Board',
-              }, style: Theme.of(context).textTheme.headlineSmall),
-              const SizedBox(height: 8),
-              Text(Uri.base.authority),
-              if (status == LanStatus.pairing) ...[
-                const SizedBox(height: 20),
-                TextField(
-                  controller: _code,
-                  decoration: const InputDecoration(
-                    labelText: 'Pairing code',
-                    border: OutlineInputBorder(),
-                  ),
-                  keyboardType: TextInputType.number,
-                  textInputAction: TextInputAction.go,
-                  maxLength: 8,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  onChanged: (_) => setState(() {}),
-                  onSubmitted: (code) {
-                    if (code.length == 8) unawaited(_output.pair(code));
-                  },
-                ),
-                FilledButton(
-                  onPressed: _code.text.length == 8
-                      ? () => unawaited(_output.pair(_code.text))
-                      : null,
-                  child: const Text('Pair'),
-                ),
-              ],
-              if (status == LanStatus.disconnected) ...[
-                const SizedBox(height: 16),
-                FilledButton(
-                  onPressed: _output.connect,
-                  child: const Text('Connect'),
-                ),
-              ],
-              if (status == LanStatus.connecting ||
-                  status == LanStatus.awaitingApproval) ...[
-                const SizedBox(height: 20),
-                const LinearProgressIndicator(),
-              ],
-              if (_output.error case final error?) ...[
-                const SizedBox(height: 12),
-                Text(
-                  error,
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-              ],
-            ],
+    return WebConnectionPanel(
+      title: switch (status) {
+        LanStatus.connecting => 'Connecting to Cheese Board…',
+        LanStatus.pairing => 'Pair with Cheese Board',
+        LanStatus.awaitingApproval => 'Approve on your computer',
+        _ => 'Connect to Cheese Board',
+      },
+      description: switch (status) {
+        LanStatus.pairing =>
+          'Select Show pairing code in Cheese Board and enter the eight digits.',
+        LanStatus.awaitingApproval =>
+          'Select Approve in Cheese Board to start using the trackpad.',
+        _ => Uri.base.authority,
+      },
+      children: [
+        if (status == LanStatus.pairing) ...[
+          const SizedBox(height: 20),
+          TextField(
+            controller: _code,
+            decoration: const InputDecoration(
+              labelText: 'Pairing code',
+              border: OutlineInputBorder(),
+              counterText: '',
+            ),
+            keyboardType: TextInputType.number,
+            textInputAction: TextInputAction.go,
+            maxLength: 8,
+            autocorrect: false,
+            enableSuggestions: false,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            onChanged: (_) => setState(() {}),
+            onSubmitted: _pair,
           ),
-        ),
-      ),
+          const SizedBox(height: 12),
+          FilledButton(
+            onPressed: _code.text.length == 8 ? () => _pair(_code.text) : null,
+            child: const Text('Pair'),
+          ),
+        ],
+        if (status == LanStatus.disconnected) ...[
+          const SizedBox(height: 16),
+          FilledButton(
+            onPressed: _output.connect,
+            child: const Text('Connect'),
+          ),
+        ],
+        if (status == LanStatus.connecting ||
+            status == LanStatus.awaitingApproval) ...[
+          const SizedBox(height: 20),
+          const LinearProgressIndicator(),
+        ],
+        if (_output.error case final error?) ...[
+          const SizedBox(height: 12),
+          Text(
+            error,
+            style: TextStyle(color: Theme.of(context).colorScheme.error),
+          ),
+        ],
+      ],
     );
   }
 

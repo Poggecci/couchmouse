@@ -185,6 +185,8 @@ For direct-IP testing over HTTP, explicitly enable the option for a trusted test
 
 Open [CouchMouse Web Preview](https://poggecci.github.io/couchmouse/) and enter the address displayed in Cheese Board. The preview opens the trackpad and pairing screen served by your computer. You can also scan Cheese Board’s QR code directly.
 
+The Pages preview is a launcher. The phone loads the trackpad from the Windows LAN address so the page, pairing requests, and WebSocket share an origin. This supports browsers that block a public HTTPS page from opening a plain WebSocket to a LAN address. GitHub Pages serves the launcher, and the phone sends input directly to Cheese Board.
+
 To publish a branch containing the Web preview, run the workflow from `codex/pwa-preview` and supply the branch to build as its input.
 
 ```shell

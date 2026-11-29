@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'pages_navigation.dart'
     if (dart.library.js_interop) 'pages_navigation.web.dart';
+import 'widgets/web_connection_panel.dart';
 
 bool _pointsToThisDevice(String hostname) {
   final host = hostname.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
@@ -69,56 +70,43 @@ class _PagesLauncherState extends State<PagesLauncher> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('CouchMouse Web Preview')),
+      appBar: AppBar(title: const Text('CouchMouse')),
       body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Open your trackpad',
-                    style: Theme.of(context).textTheme.headlineSmall,
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Start Cheese Board on your computer. Connect this device '
-                    'to the same local network and enter the address shown in Cheese Board.',
-                  ),
-                  const SizedBox(height: 20),
-                  TextField(
-                    decoration: InputDecoration(
-                      border: const OutlineInputBorder(),
-                      labelText: 'Cheese Board address',
-                      hintText: 'http://192.168.1.20:8787',
-                      errorText: _error,
-                      errorMaxLines: 3,
-                    ),
-                    keyboardType: TextInputType.url,
-                    textInputAction: TextInputAction.go,
-                    autocorrect: false,
-                    onChanged: (value) {
-                      if (_error != null) setState(() => _error = null);
-                    },
-                    onSubmitted: _open,
-                    controller: _address,
-                  ),
-                  const SizedBox(height: 12),
-                  FilledButton(
-                    onPressed: () => _open(_address.text),
-                    child: const Text('Open Cheese Board'),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'The trackpad and pairing screen open at your computer’s address.',
-                  ),
-                ],
+        child: WebConnectionPanel(
+          title: 'Connect to your computer',
+          description:
+              'Start Cheese Board on your computer and enter the address it '
+              'shows. Keep your phone and computer on the same network.',
+          children: [
+            const SizedBox(height: 20),
+            TextField(
+              decoration: InputDecoration(
+                border: const OutlineInputBorder(),
+                labelText: 'Cheese Board address',
+                hintText: '192.168.1.20:8787',
+                errorText: _error,
+                errorMaxLines: 4,
               ),
+              keyboardType: TextInputType.url,
+              textInputAction: TextInputAction.go,
+              autocorrect: false,
+              onChanged: (_) {
+                if (_error != null) setState(() => _error = null);
+              },
+              onSubmitted: _open,
+              controller: _address,
             ),
-          ),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: () => _open(_address.text),
+              child: const Text('Open Cheese Board'),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'The trackpad opens at your computer’s address.',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+          ],
         ),
       ),
     );
