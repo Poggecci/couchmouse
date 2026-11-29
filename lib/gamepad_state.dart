@@ -58,6 +58,30 @@ class GamepadSnapshot {
 
   static const neutral = GamepadSnapshot();
 
+  @override
+  bool operator ==(Object other) =>
+      other is GamepadSnapshot &&
+      buttons == other.buttons &&
+      hat == other.hat &&
+      leftX == other.leftX &&
+      leftY == other.leftY &&
+      rightX == other.rightX &&
+      rightY == other.rightY &&
+      leftTrigger == other.leftTrigger &&
+      rightTrigger == other.rightTrigger;
+
+  @override
+  int get hashCode => Object.hash(
+    buttons,
+    hat,
+    leftX,
+    leftY,
+    rightX,
+    rightY,
+    leftTrigger,
+    rightTrigger,
+  );
+
   factory GamepadSnapshot.fromMap(Map<dynamic, dynamic> map) {
     double d(String key) => (map[key] as num?)?.toDouble() ?? 0;
     return GamepadSnapshot(

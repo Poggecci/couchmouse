@@ -41,12 +41,15 @@ func waitEvent(t *testing.T, mouse testMouse, want string) {
 	}
 }
 
-func testBoard(t *testing.T, secure bool) (*board, *http.Client, testMouse) {
+func testBoard(t *testing.T, secure bool, configure ...func(*board)) (*board, *http.Client, testMouse) {
 	t.Helper()
 	server := httptest.NewUnstartedServer(nil)
 	mouse := testMouse{events: make(chan string, 32)}
 	board := newBoard(server.Listener.Addr().String(), secure, mouse,
 		fstest.MapFS{"index.html": {Data: []byte("CouchMouse Web")}})
+	for _, setup := range configure {
+		setup(board)
+	}
 	server.Config.Handler = board
 	if secure {
 		server.StartTLS()
@@ -290,7 +293,7 @@ func TestPairingRejectsInvalidOriginAndLocksAfterFiveAttempts(t *testing.T) {
 
 func TestMalformedMouseFramesDoNotInject(t *testing.T) {
 	mouse := testMouse{events: make(chan string, 8)}
-	pointer := pointerSession{mouse: mouse}
+	pointer := inputSession{mouse: mouse}
 	for _, message := range []string{
 		`{"type":"buttons"}`, `{"type":"buttons","mask":8}`,
 		`{"type":"move","dx":4097,"dy":0,"wheel":0}`,
@@ -303,5 +306,102 @@ func TestMalformedMouseFramesDoNotInject(t *testing.T) {
 	}
 	if len(mouse.events) != 0 {
 		t.Fatal("malformed packets reached the input adapter")
+	}
+}
+
+type testKeys struct{ events chan string }
+
+func (k testKeys) key(usage byte, down bool) error {
+	k.events <- fmt.Sprintf("key %02x %t", usage, down)
+	return nil
+}
+
+func (k testKeys) text(value string) error {
+	k.events <- value
+	return nil
+}
+
+type testPad struct {
+	reports chan gamepadReport
+	closed  chan struct{}
+}
+
+func (p testPad) update(report gamepadReport) error {
+	p.reports <- report
+	return nil
+}
+
+func (p testPad) close() { close(p.closed) }
+
+func TestLANKeyboardTextAndGamepadSharePairedSession(t *testing.T) {
+	keys := testKeys{events: make(chan string, 16)}
+	pad := testPad{reports: make(chan gamepadReport, 1), closed: make(chan struct{})}
+	b, client, _ := testBoard(t, false, func(b *board) {
+		b.keyboard = keys
+		b.newGamepad = func() (desktopGamepad, error) { return pad, nil }
+	})
+	pairBrowser(t, b, client)
+	response, err := client.Get(b.origin + "/session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.Header.Get("X-Cheese-Board-Gamepad") != "xinput" {
+		t.Fatal("virtual gamepad capability was not advertised")
+	}
+	conn, _, err := dialBrowser(b, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sendInput(t, conn, `{"type":"keyboard","keys":[3,0,4,0,0,0,0,0]}`)
+	sendInput(t, conn, `{"type":"keyboard","keys":[0,0,0,0,0,0,0,0]}`)
+	sendInput(t, conn, `{"type":"text","text":"é🐭\nテスト"}`)
+	sendInput(t, conn, `{"type":"gamepad","gamepad":[9,1,-100,200,300,-400,50,255]}`)
+	sendInput(t, conn, `{"type":"keyboard","keys":[1,0,5,0,0,0,0,0]}`)
+	conn.CloseNow()
+	for _, want := range []string{
+		"key e1 true", "key e0 true", "key 04 true",
+		"key 04 false", "key e0 false", "key e1 false", "é🐭\nテスト",
+		"key e0 true", "key 05 true", "key 05 false", "key e0 false",
+	} {
+		select {
+		case got := <-keys.events:
+			if got != want {
+				t.Fatalf("input = %q, want %q", got, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("missing input %q", want)
+		}
+	}
+	if got := <-pad.reports; got != (gamepadReport{buttons: 0x5009, leftX: -100, leftY: -200, rightX: 300, rightY: 400, leftTrigger: 50, rightTrigger: 255}) {
+		t.Fatalf("unexpected XInput report %+v", got)
+	}
+	select {
+	case <-pad.closed:
+	case <-time.After(2 * time.Second):
+		t.Fatal("virtual controller was left plugged in after disconnect")
+	}
+}
+
+func TestRejectMalformedKeyboardTextAndGamepad(t *testing.T) {
+	keys := testKeys{events: make(chan string, 16)}
+	inputs := inputSession{keyboard: keys}
+	for _, frame := range []string{
+		`{"type":"keyboard","keys":[256,0,0,0,0,0,0,0]}`,
+		`{"type":"keyboard","keys":[0,1,4,0,0,0,0,0]}`,
+		`{"type":"keyboard","keys":[0,0,4,4,0,0,0,0]}`,
+		`{"type":"keyboard","keys":[0,0,255,0,0,0,0,0]}`,
+		`{"type":"text","text":"\u0000"}`,
+		`{"type":"text","text":"hi","mask":0}`,
+		`{"type":"gamepad","gamepad":[4,0,0,0,0,0,0,0]}`,
+		`{"type":"gamepad","gamepad":[0,0,32768,0,0,0,0,0]}`,
+		`{"type":"gamepad","gamepad":[0,0,0,0,0,0,256,0]}`,
+	} {
+		if _, err := inputs.handle([]byte(frame)); err == nil {
+			t.Errorf("accepted malformed %s", frame)
+		}
+	}
+	if len(keys.events) != 0 {
+		t.Fatal("invalid input reached the keyboard")
 	}
 }

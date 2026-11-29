@@ -7,17 +7,26 @@ import '../settings_providers.dart';
 
 class WalkthroughDialog extends ConsumerStatefulWidget {
   final bool isFirstStart;
+  final bool overLan;
 
-  const WalkthroughDialog({super.key, required this.isFirstStart});
+  const WalkthroughDialog({
+    super.key,
+    required this.isFirstStart,
+    this.overLan = false,
+  });
 
-  static void show(BuildContext context, {required bool isFirstStart}) {
+  static void show(
+    BuildContext context, {
+    required bool isFirstStart,
+    bool overLan = false,
+  }) {
     showGeneralDialog(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.5),
       barrierDismissible: false,
       transitionDuration: const Duration(milliseconds: 300),
       pageBuilder: (context, anim1, anim2) {
-        return WalkthroughDialog(isFirstStart: isFirstStart);
+        return WalkthroughDialog(isFirstStart: isFirstStart, overLan: overLan);
       },
       transitionBuilder: (context, anim1, anim2, child) {
         return BackdropFilter(
@@ -273,13 +282,19 @@ class _WalkthroughDialogState extends ConsumerState<WalkthroughDialog>
   Widget _buildWalkthroughView(bool landscape) {
     final steps = [
       (
-        title: '1. Bluetooth Connection',
-        description:
-            '• Unpair previous connections on both devices.\n'
-            '• Tap the Bluetooth connection bar on the main screen.\n'
-            '• Tap "Make Discoverable" on the app.\n'
-            '• On your host computer, select your phone in the Bluetooth settings to pair.\n'
-            '• After initial pairing, you can always connect/reconnect using the in-app connection menu.',
+        title: widget.overLan
+            ? '1. Connect to Cheese Board'
+            : '1. Bluetooth Connection',
+        description: widget.overLan
+            ? '• Start Cheese Board on your computer.\n'
+                  '• Scan its QR code with your phone.\n'
+                  '• Select Approve on your computer.\n'
+                  '• Tap the connection card if you need to reconnect.'
+            : '• Unpair previous connections on both devices.\n'
+                  '• Tap the Bluetooth connection bar on the main screen.\n'
+                  '• Tap "Make Discoverable" on the app.\n'
+                  '• On your host computer, select your phone in the Bluetooth settings to pair.\n'
+                  '• After initial pairing, you can always connect/reconnect using the in-app connection menu.',
         illustration: _buildConnectionIllustration(),
       ),
       (

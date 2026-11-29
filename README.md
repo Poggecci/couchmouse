@@ -167,7 +167,9 @@ In **Settings**, turn on **Advanced Settings** and choose **Export Settings** to
 
 ### CouchMouse Web with Cheese Board on Windows
 
-Cheese Board serves CouchMouse directly from your computer. The browser uses the same trackpad, click buttons, scroll wheel, and mouse settings as the Android app. Keyboard, gamepad, and clipboard features are available in the Android Bluetooth app.
+Cheese Board serves CouchMouse directly from your computer. The browser shares the Android app’s trackpad, keyboard layouts, rich typing box, clipboard action, and settings drawer. The settings backup format works in both clients.
+
+For clipboard text, use **Paste** in CouchMouse. When the browser requires a manual paste, paste into the field it opens and select **Send**. Cheese Board sends the text to the focused Windows app, including Unicode characters.
 
 Build the Windows x64 executable and its bundled web assets with Flutter and Go installed.
 
@@ -181,6 +183,8 @@ Build the Windows x64 executable and its bundled web assets with Flutter and Go 
 3. CouchMouse retries interrupted connections automatically. If it cannot reconnect, check that both devices are on the same network and Cheese Board is running, then open the connection card and tap **Retry**. Use **Revoke** on the desktop to require a new pairing, or **Stop** to close the listener.
 
 For direct-IP testing over HTTP, explicitly enable the option for a trusted test network. To use HTTPS and WSS, start Cheese Board with `-cert` and `-key` pointing to PEM files. Supply `-hostname` for a certificate name that resolves to the selected Windows LAN address. The phone must trust the issuing CA. Windows Firewall may require allowing Cheese Board on the private network.
+
+For LAN **Gamepad Mode**, connect the physical gamepad to the phone and open Cheese Board over trusted HTTPS. Pair with Cheese Board, enable **Gamepad Mode** under **Advanced Settings**, and press a controller button so the browser can detect it. Games see a virtual Xbox 360 controller when Windows has a compatible ViGEmBus driver. The [final official ViGEmBus release](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0) is archived. Restart Cheese Board after installing the driver.
 
 ### GitHub Pages preview
 

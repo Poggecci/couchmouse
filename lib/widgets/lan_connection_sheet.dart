@@ -3,13 +3,13 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../lan_mouse_output.dart';
+import '../lan_input.dart';
 import 'web_connection_panel.dart';
 
 class LanConnectionSheet extends StatefulWidget {
   const LanConnectionSheet({super.key, required this.connection});
 
-  final LanMouseOutput connection;
+  final LanInput connection;
 
   @override
   State<LanConnectionSheet> createState() => _LanConnectionSheetState();

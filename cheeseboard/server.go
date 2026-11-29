@@ -45,11 +45,13 @@ type controller struct {
 }
 
 type board struct {
-	address string
-	origin  string
-	secure  bool
-	mouse   desktopMouse
-	assets  http.Handler
+	address    string
+	origin     string
+	secure     bool
+	mouse      desktopMouse
+	assets     http.Handler
+	keyboard   desktopKeyboard
+	newGamepad func() (desktopGamepad, error)
 
 	mu         sync.Mutex
 	closed     bool
@@ -172,6 +174,9 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
+		if b.newGamepad != nil {
+			w.Header().Set("X-Cheese-Board-Gamepad", "xinput")
+		}
 		w.WriteHeader(http.StatusNoContent)
 	case "/pair", "/input":
 		w.Header().Set("Cache-Control", "no-store")
@@ -290,10 +295,10 @@ func (b *board) input(w http.ResponseWriter, r *http.Request) {
 	ctx, stop := context.WithCancel(context.Background())
 	b.active = &controller{stop: stop, peer: peer}
 	b.mu.Unlock()
-	pointer := pointerSession{mouse: b.mouse}
+	inputs := inputSession{mouse: b.mouse, keyboard: b.keyboard, newGamepad: b.newGamepad}
 	defer func() {
 		stop()
-		pointer.release()
+		inputs.release()
 		b.mu.Lock()
 		b.active = nil
 		b.mu.Unlock()
@@ -303,7 +308,7 @@ func (b *board) input(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer conn.CloseNow()
-	conn.SetReadLimit(512)
+	conn.SetReadLimit(2048)
 	deadline := time.Now().Add(inputLease)
 	last := time.Now()
 	budget := 120.0
@@ -320,11 +325,13 @@ func (b *board) input(w http.ResponseWriter, r *http.Request) {
 		if kind != websocket.MessageText || budget < 0 || !b.mouse.available() {
 			return
 		}
-		ping, err := pointer.handle(data)
-		if err != nil {
+		reply := "ack"
+		ping, err := inputs.handle(data)
+		if errors.Is(err, errGamepadUnavailable) {
+			reply = "gamepad-unavailable"
+		} else if err != nil {
 			return
 		}
-		reply := "ack"
 		if ping {
 			deadline = now.Add(inputLease)
 			reply = "pong"

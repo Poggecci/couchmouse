@@ -32,10 +32,16 @@ type mouseInput struct {
 }
 
 func inject(event mouseInput) error {
-	packet := input{mouse: event}
-	n, _, err := sendInputProc.Call(1, uintptr(unsafe.Pointer(&packet)), unsafe.Sizeof(packet))
-	if n != 1 {
-		return fmt.Errorf("SendInput could not inject mouse event: %w", err)
+	return injectInputs([]input{{mouse: event}})
+}
+
+func injectInputs(packets []input) error {
+	if len(packets) == 0 {
+		return nil
+	}
+	n, _, err := sendInputProc.Call(uintptr(len(packets)), uintptr(unsafe.Pointer(&packets[0])), unsafe.Sizeof(packets[0]))
+	if n != uintptr(len(packets)) {
+		return fmt.Errorf("SendInput delivered %d of %d events: %w", n, len(packets), err)
 	}
 	return nil
 }

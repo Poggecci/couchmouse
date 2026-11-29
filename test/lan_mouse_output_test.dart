@@ -2,13 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:couchmouse/lan_mouse_output.dart';
+import 'package:couchmouse/lan_input.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   test('a QR code only pairs after approval and is not sent again', () async {
     final board = await _TestBoard.start();
-    final output = LanMouseOutput(board.origin);
+    final output = LanInput(board.origin);
     addTearDown(output.dispose);
 
     output.connect(pairingCode: '01234567');
@@ -40,7 +40,7 @@ void main() {
       final board = await _TestBoard.start();
       board.authorized = true;
       board.acknowledgeInput = false;
-      final output = LanMouseOutput(board.origin);
+      final output = LanInput(board.origin);
       addTearDown(output.dispose);
 
       output.connect();
@@ -82,7 +82,7 @@ void main() {
     final board = await _TestBoard.start();
     board.authorized = true;
     board.closeBeforeHeartbeat = true;
-    final output = LanMouseOutput(board.origin);
+    final output = LanInput(board.origin);
     addTearDown(output.dispose);
     var becameReady = false;
     output.addListener(() => becameReady |= output.status == LanStatus.ready);

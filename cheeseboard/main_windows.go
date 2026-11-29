@@ -203,6 +203,11 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 			publicHost = net.JoinHostPort(publicHost, strconv.Itoa(port))
 		}
 		b := newBoard(publicHost, tlsConfig != nil, windowsMouse{}, assets)
+		b.keyboard = windowsKeyboard{}
+		if bus, err := openGamepadBus(); err == nil {
+			bus.close()
+			b.newGamepad = newWindowsGamepad
+		}
 		address.SetText(b.origin)
 		if tlsConfig != nil {
 			listener = tls.NewListener(listener, tlsConfig)

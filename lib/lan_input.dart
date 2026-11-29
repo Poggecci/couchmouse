@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import 'gamepad_state.dart';
 import 'mouse_input.dart';
 
 enum LanStatus {
@@ -17,8 +18,8 @@ enum LanStatus {
   reconnecting,
 }
 
-class LanMouseOutput extends ChangeNotifier implements MouseOutput {
-  LanMouseOutput(this.origin);
+class LanInput extends ChangeNotifier implements MouseOutput {
+  LanInput(this.origin);
 
   static const _protocol = 'cheeseboard.v0';
   static const _heartbeatInterval = Duration(milliseconds: 250);
@@ -38,7 +39,7 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
   final Uri origin;
   final _http = http.Client();
   final _clock = Stopwatch()..start();
-  final _pendingInput = Queue<Duration>();
+  final _pendingInput = Queue<({Duration sent, Completer<bool>? result})>();
   WebSocketChannel? _socket;
   StreamSubscription<dynamic>? _subscription;
   Timer? _heartbeat;
@@ -51,8 +52,10 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
   double _dx = 0;
   double _dy = 0;
   double _wheel = 0;
+  List<int>? _queuedGamepad;
   LanStatus status = LanStatus.disconnected;
   String? error;
+  bool supportsGamepad = false;
 
   void connect({String? pairingCode}) {
     _resetConnection();
@@ -86,6 +89,7 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
       }
       if (result.statusCode != 204) throw StateError('Session check failed');
       reachedBoard = true;
+      supportsGamepad = result.headers['x-cheese-board-gamepad'] == 'xinput';
       await _openSocket(generation);
     } catch (_) {
       if (generation != _generation) return;
@@ -169,10 +173,19 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
       (message) {
         if (generation != _generation) return;
         if (message == 'pong' && !firstPong.isCompleted) firstPong.complete();
-        if (message == 'ack' || message == 'pong') _lastReply = _clock.elapsed;
-        if (message == 'ack' && _pendingInput.isNotEmpty) {
-          _pendingInput.removeFirst();
+        final unavailable = message == 'gamepad-unavailable';
+        if (message == 'ack' || message == 'pong' || unavailable) {
+          _lastReply = _clock.elapsed;
+        }
+        if ((message == 'ack' || unavailable) && _pendingInput.isNotEmpty) {
+          _pendingInput.removeFirst().result?.complete(!unavailable);
+          if (unavailable) {
+            supportsGamepad = false;
+            _queuedGamepad = null;
+            notifyListeners();
+          }
           _scheduleMotion();
+          _flushGamepad();
         }
       },
       onDone: disconnected,
@@ -186,7 +199,7 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
       final now = _clock.elapsed;
       if (now - _lastReply >= _stallTimeout ||
           (_pendingInput.isNotEmpty &&
-              now - _pendingInput.first >= _stallTimeout)) {
+              now - _pendingInput.first.sent >= _stallTimeout)) {
         _recover(generation);
       } else {
         _send({'type': 'ping'});
@@ -259,10 +272,6 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
     // Buffered movement belongs to the previous button state.
     _flushMotion();
     _clearMotion();
-    if (_pendingInput.length >= _inputLimit) {
-      _recover(_generation);
-      return;
-    }
     _input({'type': 'buttons', 'mask': mask});
   }
 
@@ -272,8 +281,57 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
     buttons(0);
   }
 
-  void _input(Map<String, Object> message) {
-    _pendingInput.addLast(_clock.elapsed);
+  Future<bool> keyboard(List<int> keys) =>
+      _confirmed({'type': 'keyboard', 'keys': keys});
+
+  Future<bool> text(String value) =>
+      _confirmed({'type': 'text', 'text': value});
+
+  void gamepad(GamepadSnapshot snapshot) {
+    if (status != LanStatus.ready || !supportsGamepad) return;
+    int stick(double v) => (v.clamp(-1, 1) * 32767).round();
+    int trigger(double v) => (v.clamp(0, 1) * 255).round();
+    _queuedGamepad = [
+      snapshot.buttons,
+      snapshot.hat,
+      stick(snapshot.leftX),
+      stick(snapshot.leftY),
+      stick(snapshot.rightX),
+      stick(snapshot.rightY),
+      trigger(snapshot.leftTrigger),
+      trigger(snapshot.rightTrigger),
+    ];
+    _flushGamepad();
+  }
+
+  void stopGamepad() {
+    _queuedGamepad = null;
+    if (status == LanStatus.ready && supportsGamepad) {
+      _input({'type': 'gamepad-stop'});
+    }
+  }
+
+  void _flushGamepad() {
+    final report = _queuedGamepad;
+    if (report == null || _pendingInput.length >= _motionWindow) return;
+    _queuedGamepad = null;
+    _input({'type': 'gamepad', 'gamepad': report});
+  }
+
+  Future<bool> _confirmed(Map<String, Object> message) {
+    if (status != LanStatus.ready) return Future.value(false);
+    final result = Completer<bool>();
+    _input(message, result);
+    return result.future;
+  }
+
+  void _input(Map<String, Object> message, [Completer<bool>? result]) {
+    if (_pendingInput.length >= _inputLimit) {
+      result?.complete(false);
+      _recover(_generation);
+      return;
+    }
+    _pendingInput.addLast((sent: _clock.elapsed, result: result));
     _send(message);
   }
 
@@ -303,6 +361,7 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
     _heartbeat?.cancel();
     _heartbeat = null;
     _lastMotionSent = null;
+    _queuedGamepad = null;
     _clearMotion();
     final subscription = _subscription;
     _subscription = null;
@@ -312,7 +371,9 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
     if (socket != null) {
       unawaited(socket.sink.close().then<void>((_) {}, onError: (Object _) {}));
     }
-    _pendingInput.clear();
+    while (_pendingInput.isNotEmpty) {
+      _pendingInput.removeFirst().result?.complete(false);
+    }
   }
 
   void _update(LanStatus next, [String? message]) {
