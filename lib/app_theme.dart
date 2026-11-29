@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:google_fonts/google_fonts.dart';
@@ -72,7 +73,9 @@ ThemeData buildTheme(Brightness brightness) {
   return ThemeData(
     brightness: brightness,
     scaffoldBackgroundColor: palette.paper,
-    fontFamily: GoogleFonts.plusJakartaSans().fontFamily,
+    fontFamily: kIsWeb
+        ? 'CouchMouse Sans'
+        : GoogleFonts.plusJakartaSans().fontFamily,
     colorScheme: dark
         ? const ColorScheme.dark(
             primary: Colors.white,

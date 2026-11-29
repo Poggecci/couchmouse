@@ -113,8 +113,8 @@ CouchMouse appears as a generic HID gamepad, not as an Xbox or PlayStation contr
 
 **After updating to a version with gamepad support, unpair and re-pair CouchMouse on the host.** Hosts cache the old keyboard/mouse-only descriptor and won't see the gamepad until you re-pair.
 
-### iOS Support Limitation
-This approach cannot be ported to iOS. Apple's CoreBluetooth framework restricts third-party applications from registering or broadcasting standard Bluetooth HID service records (such as HID over GATT or Bluetooth Classic SDP profiles). Consequently, native, driverless keyboard and mouse emulation is not possible on iOS without jailbreaking, private APIs, or an external hardware micro-controller bridge (e.g., an ESP32 or Raspberry Pi Pico) to act as the physical peripheral.
+### iPhone Support
+The Android app uses the system Bluetooth HID Device profile. On iPhone, use [CouchMouse Web with Cheese Board](#couchmouse-web-with-cheese-board-on-windows) for mouse control over your local network.
 
 ### Required Permissions
 The app requests the following permissions at runtime:
@@ -164,6 +164,34 @@ The app requests the following permissions at runtime:
 ### Back Up or Move Your Settings
 
 In **Settings**, turn on **Advanced Settings** and choose **Export Settings** to save a binary CouchMouse backup (.pb) with Android’s file picker. On the new installation, turn on **Advanced Settings**, choose **Import Settings**, and select that file. Import replaces your global and per-computer Couch Mouse preferences, including Trackball, Trackball Friction, Gamepad Mode, and the gamepad report rate. Pair your computer in Android’s Bluetooth settings on the new phone.
+
+### CouchMouse Web with Cheese Board on Windows
+
+Cheese Board serves the CouchMouse trackpad directly from your computer. Open its QR code or LAN URL in your phone’s browser, enter the pairing code, and approve the request on the computer. CouchMouse Web supports pointer movement, left and right clicks, dragging, and vertical scroll. Keyboard, gamepad, and clipboard features are available in the Android Bluetooth app.
+
+Build the Windows x64 executable and its bundled web assets with Flutter and Go installed.
+
+```powershell
+.\tools\build_cheeseboard.ps1
+.\build\cheeseboard\CheeseBoard.exe
+```
+
+1. Choose a network address and select **Start**. The loopback address works for browser testing on the same computer. For a phone, choose the Windows address on the same LAN.
+2. Open the displayed URL. Select **Show pairing code**, enter it in the browser, and select **Approve** on the desktop. Use **Revoke** to require a new pairing or **Stop** to close the listener.
+
+For direct-IP testing over HTTP, explicitly enable the option for a trusted test network. To use HTTPS and WSS, start Cheese Board with `-cert` and `-key` pointing to PEM files. Supply `-hostname` for a certificate name that resolves to the selected Windows LAN address. The phone must trust the issuing CA. Windows Firewall may require allowing Cheese Board on the private network.
+
+### GitHub Pages preview
+
+Open [CouchMouse Web Preview](https://poggecci.github.io/couchmouse/) and enter the address displayed in Cheese Board. The preview opens the trackpad and pairing screen served by your computer. You can also scan Cheese Board’s QR code directly.
+
+To publish a branch containing the Web preview, run the workflow from `codex/pwa-preview` and supply the branch to build as its input.
+
+```shell
+gh workflow run publish-pages.yml --repo Poggecci/couchmouse --ref codex/pwa-preview -f branch=codex/pwa-preview
+```
+
+The selected branch replaces the current preview at the same Pages URL. Regular pushes leave the deployed preview in place.
 
 ### Linux: Cursor Lags or Stutters
 

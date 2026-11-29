@@ -1,10 +1,13 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../app_theme.dart';
+import '../mouse_input.dart';
 
 class ClickButtons extends StatelessWidget {
   final double height;
   final double fontSize;
   final bool compact;
+  final bool immediate;
   final bool leftActive;
   final bool rightActive;
   final void Function(TapDownDetails) onLeftTapDown;
@@ -19,6 +22,7 @@ class ClickButtons extends StatelessWidget {
     required this.height,
     this.fontSize = 13,
     this.compact = false,
+    this.immediate = false,
     required this.leftActive,
     required this.rightActive,
     required this.onLeftTapDown,
@@ -28,6 +32,51 @@ class ClickButtons extends StatelessWidget {
     required this.onRightTapUp,
     required this.onRightTapCancel,
   });
+
+  factory ClickButtons.forMouse({
+    required MouseInput mouse,
+    required VoidCallback onChanged,
+    required bool compact,
+    bool immediate = false,
+  }) {
+    void hold(int button, bool pressed) {
+      mouse.hold(button, pressed);
+      onChanged();
+    }
+
+    return ClickButtons(
+      height: compact ? 50 : 95,
+      fontSize: compact ? 11 : 13,
+      compact: compact,
+      immediate: immediate,
+      leftActive: mouse.isHeld(MouseInput.left),
+      rightActive: mouse.isHeld(MouseInput.right),
+      onLeftTapDown: (_) => hold(MouseInput.left, true),
+      onLeftTapUp: (_) => hold(MouseInput.left, false),
+      onLeftTapCancel: () => hold(MouseInput.left, false),
+      onRightTapDown: (_) => hold(MouseInput.right, true),
+      onRightTapUp: (_) => hold(MouseInput.right, false),
+      onRightTapCancel: () => hold(MouseInput.right, false),
+    );
+  }
+
+  Widget _button({
+    required GestureTapDownCallback down,
+    required GestureTapUpCallback up,
+    required VoidCallback cancel,
+    required Widget child,
+  }) {
+    if (immediate) {
+      return _ImmediateButton(down: down, up: up, cancel: cancel, child: child);
+    }
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTapDown: down,
+      onTapUp: up,
+      onTapCancel: cancel,
+      child: child,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -45,11 +94,10 @@ class ClickButtons extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapDown: onLeftTapDown,
-              onTapUp: onLeftTapUp,
-              onTapCancel: onLeftTapCancel,
+            child: _button(
+              down: onLeftTapDown,
+              up: onLeftTapUp,
+              cancel: onLeftTapCancel,
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 60),
                 decoration: BoxDecoration(
@@ -97,11 +145,10 @@ class ClickButtons extends StatelessWidget {
             color: context.palette.ink.withValues(alpha: 0.08),
           ),
           Expanded(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapDown: onRightTapDown,
-              onTapUp: onRightTapUp,
-              onTapCancel: onRightTapCancel,
+            child: _button(
+              down: onRightTapDown,
+              up: onRightTapUp,
+              cancel: onRightTapCancel,
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 60),
                 decoration: BoxDecoration(
@@ -148,4 +195,69 @@ class ClickButtons extends StatelessWidget {
       ),
     );
   }
+}
+
+/// The web layout reserves the button area for holds. Start the press before
+/// a second contact moves the trackpad or wins a Flutter gesture arena.
+class _ImmediateButton extends StatefulWidget {
+  const _ImmediateButton({
+    required this.down,
+    required this.up,
+    required this.cancel,
+    required this.child,
+  });
+
+  final GestureTapDownCallback down;
+  final GestureTapUpCallback up;
+  final VoidCallback cancel;
+  final Widget child;
+
+  @override
+  State<_ImmediateButton> createState() => _ImmediateButtonState();
+}
+
+class _ImmediateButtonState extends State<_ImmediateButton> {
+  final _pointers = <int>{};
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    onTap: () {
+      if (_pointers.isNotEmpty) return;
+      widget.down(TapDownDetails());
+      widget.up(TapUpDetails(kind: PointerDeviceKind.touch));
+    },
+    child: Listener(
+      behavior: HitTestBehavior.opaque,
+      onPointerDown: (event) {
+        if (event.buttons & kPrimaryButton == 0) return;
+        if (_pointers.add(event.pointer) && _pointers.length == 1) {
+          widget.down(
+            TapDownDetails(
+              globalPosition: event.position,
+              localPosition: event.localPosition,
+              kind: event.kind,
+            ),
+          );
+        }
+      },
+      onPointerUp: (event) {
+        if (_pointers.remove(event.pointer) && _pointers.isEmpty) {
+          widget.up(
+            TapUpDetails(
+              globalPosition: event.position,
+              localPosition: event.localPosition,
+              kind: event.kind,
+            ),
+          );
+        }
+      },
+      onPointerCancel: (event) {
+        if (_pointers.remove(event.pointer) && _pointers.isEmpty) {
+          widget.cancel();
+        }
+      },
+      child: widget.child,
+    ),
+  );
 }

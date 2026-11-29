@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +12,9 @@ import 'settings_providers.dart';
 import 'settings_store.dart';
 import 'gamepad_state.dart';
 import 'keyboard_layouts.dart';
+import 'lan_mouse_screen.dart';
+import 'mouse_input.dart';
+import 'pages_launcher.dart';
 import 'widgets/trackpad.dart';
 import 'widgets/scroll_wheel.dart';
 import 'widgets/click_buttons.dart';
@@ -24,10 +28,20 @@ import 'widgets/typing_box.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  if (kIsWeb) {
+    LicenseRegistry.addLicense(() async* {
+      final license = await rootBundle.loadString(
+        'assets/fonts/PlusJakartaSans-OFL.txt',
+      );
+      yield LicenseEntryWithLineBreaks(['Plus Jakarta Sans'], license);
+    });
+  }
   final prefs = await SharedPreferences.getInstance();
   final SettingsStore settings;
   try {
-    settings = await SettingsStore.open();
+    settings = kIsWeb
+        ? SettingsStore.openWeb(prefs)
+        : await SettingsStore.open();
   } catch (error) {
     debugPrint('Could not load settings: ${error.runtimeType}');
     runApp(
@@ -47,12 +61,14 @@ void main() async {
     );
     return;
   }
-  SystemChrome.setPreferredOrientations([
-    DeviceOrientation.portraitUp,
-    DeviceOrientation.portraitDown,
-    DeviceOrientation.landscapeLeft,
-    DeviceOrientation.landscapeRight,
-  ]);
+  if (!kIsWeb) {
+    SystemChrome.setPreferredOrientations([
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+  }
   runApp(
     ProviderScope(
       overrides: [
@@ -90,7 +106,11 @@ class CouchMouseApp extends ConsumerWidget {
         value: Theme.of(context).appBarTheme.systemOverlayStyle!,
         child: child!,
       ),
-      home: const HomeScreen(),
+      home: !kIsWeb
+          ? const HomeScreen()
+          : const bool.fromEnvironment('COUCHMOUSE_PAGES_PREVIEW')
+          ? const PagesLauncher()
+          : const LanMouseScreen(),
     );
   }
 }
@@ -105,7 +125,7 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
   static const _channel = MethodChannel('com.example.couchmouse/hid');
-  static const _mouseChannel = MethodChannel('com.example.couchmouse/mouse');
+  final _mouse = MouseInput(AndroidMouseOutput());
 
   bool _isSupported = true;
   bool _permissionsGranted = false;
@@ -123,14 +143,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   bool _invertTwoFingerScroll = false;
   double _scrollSensitivity = 1.0;
   double _scrollMomentum = 0.0;
-
-  double _fractionalDx = 0.0;
-  double _fractionalDy = 0.0;
-  double _fractionalWheel = 0.0;
-  int _lastButtonsState = 0;
-
-  bool _leftActive = false;
-  bool _rightActive = false;
 
   final Set<int> _activeScancodes = {};
   int _modifiersBitmask = 0;
@@ -180,6 +192,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   void dispose() {
     _interruptKeyboardInput();
+    _mouse.release();
     WidgetsBinding.instance.removeObserver(this);
     _builtInKeyboardFocusNode.dispose();
     _builtInKeyboardController.dispose();
@@ -197,6 +210,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           final deviceAddress = call.arguments['deviceAddress'] as String?;
           if (!connected) {
             _discardKeyboardInput();
+            setState(_mouse.release);
             _hostAudioWarned = false;
           }
           await ref
@@ -539,6 +553,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   Future<void> _disconnectDevice() async {
     _discardKeyboardInput();
+    setState(_mouse.release);
     try {
       final success =
           await _channel.invokeMethod<bool>('disconnectDevice') ?? false;
@@ -571,6 +586,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       _keyboardInputFocused = false;
       _interruptKeyboardInput();
       setState(() {
+        _mouse.release();
         _keyboardMode = false;
         _keyboardDidOpen = false;
       });
@@ -635,45 +651,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  Future<void> _sendReport({
-    required int buttons,
-    required double dx,
-    required double dy,
-    double wheel = 0,
-    bool force = false,
-  }) async {
-    double totalDx = dx + _fractionalDx;
-    double totalDy = dy + _fractionalDy;
-    double totalWheel = wheel + _fractionalWheel;
-
-    int intDx = totalDx.truncate();
-    int intDy = totalDy.truncate();
-    int intWheel = totalWheel.truncate();
-
-    _fractionalDx = totalDx - intDx;
-    _fractionalDy = totalDy - intDy;
-    _fractionalWheel = totalWheel - intWheel;
-
-    // No ±127 clamp here: the native pump carries larger motion into the
-    // following reports.
-    if (intDx != 0 || intDy != 0 || intWheel != 0) {
-      _sendMouse('move', [intDx, intDy, intWheel]);
-    }
-    if (force || buttons != _lastButtonsState) {
-      _lastButtonsState = buttons;
-      _sendMouse('buttons', [buttons, force]);
-    }
-  }
-
-  /// Fire-and-forget: the native side paces mouse reports on its own thread,
-  /// so a touch event never waits for a reply.
-  void _sendMouse(String method, List<Object> args) {
-    _mouseChannel.invokeMethod<void>(method, args).catchError((Object e) {
-      if (e is! MissingPluginException) {
-        debugPrint("Error dispatching HID mouse event: $e");
-      }
-    });
-  }
+  Widget _buildClickButtons({required bool compact}) => ClickButtons.forMouse(
+    mouse: _mouse,
+    onChanged: () => setState(() {}),
+    compact: compact,
+  );
 
   Future<bool> _sendKeyboardReport() {
     List<int> bytes = List.filled(8, 0);
@@ -776,23 +758,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   void _resetHidState() {
     _discardKeyboardInput();
     setState(() {
-      _lastButtonsState = 0;
-      _leftActive = false;
-      _rightActive = false;
+      _mouse.release();
       _fnActive = false;
     });
     _enqueueKeyboardOperation(() async {
       await _sendKeyboardReport();
     });
-    // Forced: _lastButtonsState was just zeroed above, so an unforced send
-    // would be skipped and a held mouse button would stay stuck on the host.
-    _sendReport(buttons: 0, dx: 0, dy: 0, force: true);
-  }
-
-  Future<void> _tapClick() async {
-    await _sendReport(buttons: 0x01, dx: 0, dy: 0, wheel: 0);
-    await Future.delayed(const Duration(milliseconds: 15));
-    await _sendReport(buttons: 0x00, dx: 0, dy: 0, wheel: 0);
   }
 
   Future<void> _handleKeyTap(KeyInfo key) =>
@@ -1624,10 +1595,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           _isRegistered &&
           hostAddress != null,
       trackballFriction: settings.trackballFriction,
-      onReport: ({required dx, required dy, required wheel}) {
-        _sendReport(buttons: _lastButtonsState, dx: dx, dy: dy, wheel: wheel);
-      },
-      onTap: _tapClick,
+      onReport: _mouse.move,
+      onTap: _mouse.tap,
     );
   }
 
@@ -1665,14 +1634,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                           scrollSensitivity: _scrollSensitivity,
                           invertScroll: _invertTwoFingerScroll,
                           scrollMomentum: _scrollMomentum,
-                          onScroll: (wheel) {
-                            _sendReport(
-                              buttons: _lastButtonsState,
-                              dx: 0,
-                              dy: 0,
-                              wheel: wheel,
-                            );
-                          },
+                          onScroll: (wheel) =>
+                              _mouse.move(dx: 0, dy: 0, wheel: wheel),
                         ),
                       ],
                     );
@@ -1722,37 +1685,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 },
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                  child: ClickButtons(
-                    height: 95,
-                    fontSize: 13,
-                    compact: false,
-                    leftActive: _leftActive,
-                    rightActive: _rightActive,
-                    onLeftTapDown: (_) {
-                      setState(() => _leftActive = true);
-                      _sendReport(buttons: 0x01, dx: 0, dy: 0);
-                    },
-                    onLeftTapUp: (_) {
-                      setState(() => _leftActive = false);
-                      _sendReport(buttons: 0x00, dx: 0, dy: 0);
-                    },
-                    onLeftTapCancel: () {
-                      setState(() => _leftActive = false);
-                      _sendReport(buttons: 0x00, dx: 0, dy: 0);
-                    },
-                    onRightTapDown: (_) {
-                      setState(() => _rightActive = true);
-                      _sendReport(buttons: 0x02, dx: 0, dy: 0);
-                    },
-                    onRightTapUp: (_) {
-                      setState(() => _rightActive = false);
-                      _sendReport(buttons: 0x00, dx: 0, dy: 0);
-                    },
-                    onRightTapCancel: () {
-                      setState(() => _rightActive = false);
-                      _sendReport(buttons: 0x00, dx: 0, dy: 0);
-                    },
-                  ),
+                  child: _buildClickButtons(compact: false),
                 ),
               ),
           ],
@@ -1802,14 +1735,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                         scrollSensitivity: _scrollSensitivity,
                         invertScroll: _invertTwoFingerScroll,
                         scrollMomentum: _scrollMomentum,
-                        onScroll: (wheel) {
-                          _sendReport(
-                            buttons: _lastButtonsState,
-                            dx: 0,
-                            dy: 0,
-                            wheel: wheel,
-                          );
-                        },
+                        onScroll: (wheel) =>
+                            _mouse.move(dx: 0, dy: 0, wheel: wheel),
                       ),
                     ],
                   );
@@ -1817,37 +1744,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ),
             ),
             const SizedBox(height: 8),
-            ClickButtons(
-              height: 50,
-              fontSize: 11,
-              compact: true,
-              leftActive: _leftActive,
-              rightActive: _rightActive,
-              onLeftTapDown: (_) {
-                setState(() => _leftActive = true);
-                _sendReport(buttons: 0x01, dx: 0, dy: 0);
-              },
-              onLeftTapUp: (_) {
-                setState(() => _leftActive = false);
-                _sendReport(buttons: 0x00, dx: 0, dy: 0);
-              },
-              onLeftTapCancel: () {
-                setState(() => _leftActive = false);
-                _sendReport(buttons: 0x00, dx: 0, dy: 0);
-              },
-              onRightTapDown: (_) {
-                setState(() => _rightActive = true);
-                _sendReport(buttons: 0x02, dx: 0, dy: 0);
-              },
-              onRightTapUp: (_) {
-                setState(() => _rightActive = false);
-                _sendReport(buttons: 0x00, dx: 0, dy: 0);
-              },
-              onRightTapCancel: () {
-                setState(() => _rightActive = false);
-                _sendReport(buttons: 0x00, dx: 0, dy: 0);
-              },
-            ),
+            _buildClickButtons(compact: true),
           ],
         ),
       ),
@@ -1987,11 +1884,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  double _getEffectiveScrollSensitivity(double sliderValue) {
-    final double t = (sliderValue - 1.0) / 4.0;
-    return 0.05 + t * (3.0 - 0.05);
-  }
-
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
@@ -2013,9 +1905,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     _trackpadOnLeft = settings.trackpadOnLeft;
     _keyboardKind = settings.keyboardKind;
     _invertTwoFingerScroll = settings.invertTwoFingerScroll;
-    _scrollSensitivity = _getEffectiveScrollSensitivity(
-      settings.scrollSensitivity,
-    );
+    _scrollSensitivity = settings.effectiveScrollSensitivity;
     _scrollMomentum = settings.scrollMomentum;
     _typingBox = settings.typingBox;
 

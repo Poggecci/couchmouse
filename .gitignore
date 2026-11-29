@@ -32,6 +32,9 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+/cheeseboard/web/*
+!/cheeseboard/web/.gitkeep
+/cheeseboard/*.syso
 
 # Symbolication related
 app.*.symbols

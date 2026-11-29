@@ -1,0 +1,342 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math/big"
+	"net"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	protocol      = "cheeseboard.v0"
+	sessionCookie = "cheeseboard_session"
+	inputLease    = time.Second
+)
+
+type desktopMouse interface {
+	move(dx, dy, wheel int32) error
+	button(mask int, down bool) error
+	available() bool
+}
+
+type pairingRequest struct {
+	peer   string
+	hash   [sha256.Size]byte
+	result chan bool
+}
+
+type controller struct {
+	stop context.CancelFunc
+	peer string
+}
+
+type board struct {
+	address string
+	origin  string
+	secure  bool
+	mouse   desktopMouse
+	assets  http.Handler
+
+	mu         sync.Mutex
+	closed     bool
+	code       string
+	expires    time.Time
+	attempts   int
+	pending    *pairingRequest
+	credential [sha256.Size]byte
+	paired     bool
+	active     *controller
+}
+
+func newBoard(address string, secure bool, mouse desktopMouse, assets fs.FS) *board {
+	scheme := "http://"
+	if secure {
+		scheme = "https://"
+	}
+	return &board{
+		address: address, origin: scheme + address, secure: secure,
+		mouse: mouse, assets: http.FileServerFS(assets),
+	}
+}
+
+func (b *board) beginPairing() error {
+	value, err := rand.Int(rand.Reader, big.NewInt(100000000))
+	if err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return errors.New("server is stopped")
+	}
+	b.rejectPending()
+	b.code = fmt.Sprintf("%08d", value.Int64())
+	b.expires = time.Now().Add(2 * time.Minute)
+	b.attempts = 0
+	return nil
+}
+
+func (b *board) approve() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.pending == nil {
+		return
+	}
+	if b.closed || time.Now().After(b.expires) {
+		b.rejectPending()
+		return
+	}
+	b.revokeController()
+	b.credential = b.pending.hash
+	b.paired = true
+	b.pending.result <- true
+	b.pending = nil
+}
+
+// These helpers run with b.mu held.
+func (b *board) rejectPending() {
+	if b.pending != nil {
+		b.pending.result <- false
+		b.pending = nil
+	}
+}
+
+func (b *board) revokeController() {
+	b.credential = [sha256.Size]byte{}
+	b.paired = false
+	if b.active != nil {
+		b.active.stop()
+	}
+}
+
+func (b *board) resetPairing(closeBoard bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.closed = b.closed || closeBoard
+	b.code = ""
+	b.rejectPending()
+	b.revokeController()
+}
+
+func (b *board) status() (code, waiting, connected string, paired bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if time.Now().Before(b.expires) {
+		code = b.code
+	}
+	if b.pending != nil {
+		waiting = b.pending.peer
+	}
+	if b.active != nil {
+		connected = b.active.peer
+	}
+	return code, waiting, connected, b.paired
+}
+
+func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	if r.Host != b.address {
+		http.Error(w, "Unexpected host", http.StatusMisdirectedRequest)
+		return
+	}
+	switch r.URL.Path {
+	case "/session":
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		b.mu.Lock()
+		valid := b.authorized(r)
+		b.mu.Unlock()
+		if !valid {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case "/pair", "/input":
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Header.Get("Origin") != b.origin {
+			http.Error(w, "Unexpected origin", http.StatusForbidden)
+			return
+		}
+		if r.URL.Path == "/pair" {
+			b.pair(w, r)
+		} else {
+			b.input(w, r)
+		}
+	default:
+		// Each desktop executable ships a matched client and protocol.
+		w.Header().Set("Cache-Control", "no-cache")
+		b.assets.ServeHTTP(w, r)
+	}
+}
+
+func (b *board) pair(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	var request struct {
+		Code string `json:"code"`
+	}
+	if err := decodeJSON(http.MaxBytesReader(w, r.Body, 256), &request); err != nil {
+		http.Error(w, "Invalid pairing request", http.StatusBadRequest)
+		return
+	}
+	var secret [32]byte
+	if _, err := rand.Read(secret[:]); err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	token := base64.RawURLEncoding.EncodeToString(secret[:])
+	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+	pending := &pairingRequest{
+		peer: peer, hash: sha256.Sum256([]byte(token)), result: make(chan bool, 1),
+	}
+	b.mu.Lock()
+	if b.closed || b.code == "" || time.Now().After(b.expires) || b.attempts >= 5 {
+		b.mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	b.attempts++
+	if subtle.ConstantTimeCompare([]byte(request.Code), []byte(b.code)) != 1 {
+		b.mu.Unlock()
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	b.code = ""
+	b.pending = pending
+	b.mu.Unlock()
+
+	timer := time.NewTimer(30 * time.Second)
+	defer timer.Stop()
+	defer func() {
+		b.mu.Lock()
+		if b.pending == pending {
+			b.pending = nil
+		}
+		b.mu.Unlock()
+	}()
+	select {
+	case approved := <-pending.result:
+		if !approved {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		http.SetCookie(w, &http.Cookie{
+			Name: sessionCookie, Value: token, Path: "/", Secure: b.secure,
+			HttpOnly: true, SameSite: http.SameSiteStrictMode,
+		})
+		w.WriteHeader(http.StatusNoContent)
+	case <-timer.C:
+		w.WriteHeader(http.StatusRequestTimeout)
+	case <-r.Context().Done():
+	}
+}
+
+func (b *board) authorized(r *http.Request) bool {
+	if !b.paired || b.closed {
+		return false
+	}
+	cookie, err := r.Cookie(sessionCookie)
+	if err != nil || len(cookie.Value) != 43 {
+		return false
+	}
+	hash := sha256.Sum256([]byte(cookie.Value))
+	return subtle.ConstantTimeCompare(hash[:], b.credential[:]) == 1
+}
+
+func (b *board) input(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet || r.Header.Get("Sec-WebSocket-Protocol") != protocol {
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
+	b.mu.Lock()
+	if !b.authorized(r) {
+		b.mu.Unlock()
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if b.active != nil {
+		b.mu.Unlock()
+		w.WriteHeader(http.StatusConflict)
+		return
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	b.active = &controller{stop: stop, peer: peer}
+	b.mu.Unlock()
+	pointer := pointerSession{mouse: b.mouse}
+	defer func() {
+		stop()
+		pointer.release()
+		b.mu.Lock()
+		b.active = nil
+		b.mu.Unlock()
+	}()
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{protocol}})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(512)
+	deadline := time.Now().Add(inputLease)
+	last := time.Now()
+	budget := 120.0
+	for {
+		readCtx, cancel := context.WithDeadline(ctx, deadline)
+		kind, data, err := conn.Read(readCtx)
+		cancel()
+		if err != nil || ctx.Err() != nil {
+			return
+		}
+		now := time.Now()
+		budget = min(120, budget+now.Sub(last).Seconds()*600) - 1
+		last = now
+		if kind != websocket.MessageText || budget < 0 || !b.mouse.available() {
+			return
+		}
+		ping, err := pointer.handle(data)
+		if err != nil {
+			return
+		}
+		if ping {
+			deadline = now.Add(inputLease)
+			continue
+		}
+		writeCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+		err = conn.Write(writeCtx, websocket.MessageText, []byte("ack"))
+		cancel()
+		if err != nil {
+			return
+		}
+	}
+}
+
+func decodeJSON(reader io.Reader, value any) error {
+	decoder := json.NewDecoder(reader)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(value); err != nil {
+		return err
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return errors.New("extra JSON data")
+	}
+	return nil
+}
