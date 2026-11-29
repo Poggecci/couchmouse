@@ -8,14 +8,32 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 
 import 'mouse_input.dart';
 
-enum LanStatus { disconnected, connecting, pairing, awaitingApproval, ready }
+enum LanStatus {
+  disconnected,
+  connecting,
+  pairing,
+  awaitingApproval,
+  ready,
+  reconnecting,
+}
 
 class LanMouseOutput extends ChangeNotifier implements MouseOutput {
   LanMouseOutput(this.origin);
 
   static const _protocol = 'cheeseboard.v0';
   static const _heartbeatInterval = Duration(milliseconds: 250);
-  static const _maxInputAge = Duration(milliseconds: 250);
+  static const _stallTimeout = Duration(seconds: 2);
+  static const _motionInterval = Duration(milliseconds: 16);
+  static const _maxMotionAge = Duration(milliseconds: 150);
+  static const _retryDelays = [
+    Duration(milliseconds: 250),
+    Duration(milliseconds: 750),
+    Duration(milliseconds: 1500),
+    Duration(seconds: 3),
+  ];
+  static const _motionWindow = 4;
+  static const _inputLimit = 32;
+
   final Uri origin;
   final _http = http.Client();
   final _clock = Stopwatch()..start();
@@ -23,34 +41,79 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
   WebSocketChannel? _socket;
   StreamSubscription<dynamic>? _subscription;
   Timer? _heartbeat;
+  Timer? _retry;
+  Timer? _motionTimer;
   int _generation = 0;
+  Duration _lastReply = Duration.zero;
+  Duration? _motionSince;
+  double _dx = 0;
+  double _dy = 0;
+  double _wheel = 0;
   LanStatus status = LanStatus.disconnected;
   String? error;
 
-  Future<void> connect() async {
-    final generation = ++_generation;
+  void connect({String? pairingCode}) {
+    _resetConnection();
     _update(LanStatus.connecting);
+    unawaited(_connect(_generation, pairingCode: pairingCode));
+  }
+
+  Future<void> _connect(
+    int generation, {
+    String? pairingCode,
+    int attempt = 0,
+  }) async {
+    var reachedBoard = false;
     try {
       final result = await _http
           .get(origin.resolve('/session'))
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 3));
       if (generation != _generation) return;
       if (result.statusCode == 401) {
-        _update(LanStatus.pairing);
+        if (pairingCode == null) {
+          _update(
+            LanStatus.pairing,
+            status == LanStatus.reconnecting
+                ? 'This pairing ended. Scan the QR code in Cheese Board to pair again.'
+                : null,
+          );
+        } else {
+          await _pair(pairingCode, generation);
+        }
         return;
       }
       if (result.statusCode != 204) throw StateError('Session check failed');
+      reachedBoard = true;
       await _openSocket(generation);
     } catch (_) {
-      if (generation == _generation) {
-        disconnect('Could not reach Cheese Board. Check that it is running.');
+      if (generation != _generation) return;
+      _closeSocket();
+      if (attempt == _retryDelays.length) {
+        _update(
+          LanStatus.disconnected,
+          reachedBoard
+              ? 'Cheese Board answered, but the trackpad could not connect. '
+                    'Unlock the computer, close other CouchMouse tabs, and tap Retry.'
+              : 'Could not reach Cheese Board. Check that it is running and both '
+                    'devices are on the same network, then tap Retry.',
+        );
+        return;
       }
+      _update(LanStatus.reconnecting);
+      _retry = Timer(_retryDelays[attempt], () {
+        unawaited(
+          _connect(generation, pairingCode: pairingCode, attempt: attempt + 1),
+        );
+      });
     }
   }
 
   Future<void> pair(String code) async {
     if (status != LanStatus.pairing) return;
-    final generation = ++_generation;
+    await _pair(code, _generation);
+  }
+
+  Future<void> _pair(String code, int generation) async {
     _update(LanStatus.awaitingApproval);
     try {
       final result = await _http
@@ -61,100 +124,174 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
           )
           .timeout(const Duration(seconds: 35));
       if (generation != _generation) return;
-      if (result.statusCode != 204) {
+      if (result.statusCode == 204) {
+        connect();
+      } else {
         _update(
           LanStatus.pairing,
-          result.statusCode == 403
-              ? 'Pairing code expired, was rejected, or does not match.'
-              : 'Pairing did not complete. Open a new code on Cheese Board.',
+          result.statusCode == 408
+              ? 'Approval timed out. Scan the current QR code in Cheese Board.'
+              : 'Pairing was declined or the code expired. Scan the current QR '
+                    'code in Cheese Board.',
         );
-        return;
       }
-      await _openSocket(generation);
     } catch (_) {
       if (generation == _generation) {
-        disconnect('Could not pair with Cheese Board.');
+        _update(
+          LanStatus.pairing,
+          'Pairing was interrupted. Scan the current QR code in Cheese Board.',
+        );
       }
     }
   }
 
   Future<void> _openSocket(int generation) async {
-    _update(LanStatus.connecting);
     final endpoint = origin
         .resolve('/input')
         .replace(scheme: origin.scheme == 'https' ? 'wss' : 'ws');
     final socket = WebSocketChannel.connect(endpoint, protocols: [_protocol]);
     _socket = socket;
-    await socket.ready.timeout(const Duration(seconds: 5));
+    await socket.ready.timeout(const Duration(seconds: 3));
     if (generation != _generation) return;
     if (socket.protocol != _protocol) throw StateError('Unexpected protocol');
+    final firstPong = Completer<void>();
+    void disconnected() {
+      if (!firstPong.isCompleted) {
+        firstPong.completeError(StateError('Input session closed before pong'));
+      } else if (status == LanStatus.ready) {
+        _recover(generation);
+      }
+    }
+
     _subscription = socket.stream.listen(
       (message) {
         if (generation != _generation) return;
+        if (message == 'pong' && !firstPong.isCompleted) firstPong.complete();
+        if (message == 'ack' || message == 'pong') _lastReply = _clock.elapsed;
         if (message == 'ack' && _pendingInput.isNotEmpty) {
           _pendingInput.removeFirst();
+          _scheduleMotion();
         }
       },
-      onDone: () {
-        if (generation == _generation) disconnect('Cheese Board disconnected.');
-      },
-      onError: (Object _) {
-        if (generation == _generation) disconnect('The connection was lost.');
-      },
+      onDone: disconnected,
+      onError: (Object _) => disconnected(),
     );
-    _update(LanStatus.ready);
-    _heartbeat = Timer.periodic(_heartbeatInterval, (_) {
-      if (_canSend()) _send({'type': 'ping'});
-    });
     _send({'type': 'ping'});
+    await firstPong.future.timeout(_stallTimeout);
+    if (generation != _generation) return;
+    _lastReply = _clock.elapsed;
+    _heartbeat = Timer.periodic(_heartbeatInterval, (_) {
+      final now = _clock.elapsed;
+      if (now - _lastReply >= _stallTimeout ||
+          (_pendingInput.isNotEmpty &&
+              now - _pendingInput.first >= _stallTimeout)) {
+        _recover(generation);
+      } else {
+        _send({'type': 'ping'});
+      }
+    });
+    _update(LanStatus.ready);
+  }
+
+  void _recover(int generation) {
+    if (generation != _generation) return;
+    _resetConnection();
+    final next = _generation;
+    _update(LanStatus.reconnecting);
+    // Give the receiver time to finish closing the old input session.
+    _retry = Timer(_retryDelays.first, () => unawaited(_connect(next)));
   }
 
   @override
   void move({required double dx, required double dy, required double wheel}) {
-    if (dx == 0 && dy == 0 && wheel == 0) return;
-    _input({
-      'type': 'move',
-      'dx': dx.clamp(-4096, 4096),
-      'dy': dy.clamp(-4096, 4096),
-      'wheel': wheel.clamp(-256, 256),
-    });
+    if (status != LanStatus.ready || (dx == 0 && dy == 0 && wheel == 0)) return;
+    final now = _clock.elapsed;
+    if (_motionSince case final since? when now - since > _maxMotionAge) {
+      _clearMotion();
+    }
+    _motionSince ??= now;
+    _dx += dx;
+    _dy += dy;
+    _wheel += wheel;
+    _scheduleMotion();
+  }
+
+  void _scheduleMotion() {
+    if (_motionSince == null ||
+        _motionTimer != null ||
+        _pendingInput.length >= _motionWindow) {
+      return;
+    }
+    _motionTimer = Timer(_motionInterval, _flushMotion);
+  }
+
+  void _flushMotion() {
+    _motionTimer?.cancel();
+    _motionTimer = null;
+    final since = _motionSince;
+    if (since == null || _pendingInput.length >= _motionWindow) return;
+    if (_clock.elapsed - since <= _maxMotionAge &&
+        (_dx != 0 || _dy != 0 || _wheel != 0)) {
+      _input({
+        'type': 'move',
+        'dx': _dx.clamp(-4096, 4096),
+        'dy': _dy.clamp(-4096, 4096),
+        'wheel': _wheel.clamp(-256, 256),
+      });
+    }
+    _clearMotion();
   }
 
   @override
-  void buttons(int mask) => _input({'type': 'buttons', 'mask': mask});
+  void buttons(int mask) {
+    if (status != LanStatus.ready) return;
+    // Buffered movement belongs to the previous button state.
+    _flushMotion();
+    _clearMotion();
+    if (_pendingInput.length >= _inputLimit) {
+      _recover(_generation);
+      return;
+    }
+    _input({'type': 'buttons', 'mask': mask});
+  }
 
   @override
-  void release() => buttons(0);
+  void release() {
+    _clearMotion();
+    buttons(0);
+  }
 
   void _input(Map<String, Object> message) {
-    if (!_canSend()) return;
     _pendingInput.addLast(_clock.elapsed);
     _send(message);
-  }
-
-  bool _canSend() {
-    if (status != LanStatus.ready) return false;
-    if (_pendingInput.length >= 64 ||
-        (_pendingInput.isNotEmpty &&
-            _clock.elapsed - _pendingInput.first > _maxInputAge)) {
-      disconnect('The connection is too slow. Reconnect to continue.');
-      return false;
-    }
-    return true;
   }
 
   void _send(Map<String, Object> message) =>
       _socket!.sink.add(jsonEncode(message));
 
-  void disconnect([String? message]) {
-    _close();
-    _update(LanStatus.disconnected, message);
+  void disconnect() {
+    _resetConnection();
+    _update(LanStatus.disconnected);
   }
 
-  void _close() {
+  void _resetConnection() {
     ++_generation;
+    _retry?.cancel();
+    _retry = null;
+    _closeSocket();
+  }
+
+  void _clearMotion() {
+    _motionTimer?.cancel();
+    _motionTimer = null;
+    _motionSince = null;
+    _dx = _dy = _wheel = 0;
+  }
+
+  void _closeSocket() {
     _heartbeat?.cancel();
     _heartbeat = null;
+    _clearMotion();
     final subscription = _subscription;
     _subscription = null;
     if (subscription != null) unawaited(subscription.cancel());
@@ -174,7 +311,7 @@ class LanMouseOutput extends ChangeNotifier implements MouseOutput {
 
   @override
   void dispose() {
-    _close();
+    _resetConnection();
     _http.close();
     super.dispose();
   }

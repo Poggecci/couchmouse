@@ -83,9 +83,37 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 	var status, code *walk.Label
 	var qr *walk.ImageView
 	var bitmap *walk.Bitmap
+	var qrValue string
 	var receiver *board
 	var server *http.Server
 	var desktopOnly bool
+
+	updateQR := func(value string) error {
+		if qrValue == value {
+			return nil
+		}
+		var next *walk.Bitmap
+		if value != "" {
+			image, err := qrcode.New(receiver.pairingURL(value), qrcode.Medium)
+			if err != nil {
+				return err
+			}
+			next, err = walk.NewBitmapFromImage(image.Image(156))
+			if err != nil {
+				return err
+			}
+		}
+		if next == nil {
+			qr.SetImage(nil)
+		} else {
+			qr.SetImage(next)
+		}
+		if bitmap != nil {
+			bitmap.Dispose()
+		}
+		bitmap, qrValue = next, value
+		return nil
+	}
 
 	refresh := func() {
 		listening := receiver != nil
@@ -103,12 +131,26 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 			return
 		}
 		value, waiting, connected, paired := receiver.status()
+		if value == "" && waiting == "" && !paired {
+			if err := receiver.beginPairing(); err != nil {
+				status.SetText("Could not generate a pairing code. Select New pairing code to try again.")
+				return
+			}
+			value, waiting, connected, paired = receiver.status()
+		}
+		pair.SetEnabled(waiting == "")
 		approve.SetEnabled(waiting != "")
-		revoke.SetEnabled(paired || waiting != "" || value != "")
+		revoke.SetEnabled(paired || waiting != "")
 		if value != "" {
 			code.SetText("Pairing code: " + value)
 		} else {
 			code.SetText("")
+		}
+		if !desktopOnly {
+			if err := updateQR(value); err != nil {
+				status.SetText("Could not display the QR code. Enter the pairing code manually.")
+				return
+			}
 		}
 		switch {
 		case waiting != "":
@@ -118,9 +160,9 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 		case paired:
 			status.SetText("Paired. Waiting for the browser to connect.")
 		case desktopOnly:
-			status.SetText("Desktop-only test. Stop and select Ethernet or Wi-Fi to connect a phone.")
+			status.SetText("Desktop-only test. Open the address above and enter the pairing code.")
 		default:
-			status.SetText("Scan the QR code with your phone, then show a pairing code.")
+			status.SetText("Scan the QR code with your phone, then approve here.")
 		}
 	}
 	shutDown := func() {
@@ -129,12 +171,8 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 		}
 		receiver.resetPairing(true)
 		_ = server.Close()
+		_ = updateQR("")
 		receiver, server = nil, nil
-		qr.SetImage(nil)
-		if bitmap != nil {
-			bitmap.Dispose()
-			bitmap = nil
-		}
 		refresh()
 	}
 	showError := func(err error) {
@@ -165,18 +203,6 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 			publicHost = net.JoinHostPort(publicHost, strconv.Itoa(port))
 		}
 		b := newBoard(publicHost, tlsConfig != nil, windowsMouse{}, assets)
-		if !loopback {
-			codeImage, err := qrcode.New(b.origin, qrcode.Medium)
-			if err == nil {
-				bitmap, err = walk.NewBitmapFromImage(codeImage.Image(156))
-			}
-			if err != nil {
-				_ = listener.Close()
-				showError(err)
-				return
-			}
-			_ = qr.SetImage(bitmap)
-		}
 		address.SetText(b.origin)
 		if tlsConfig != nil {
 			listener = tls.NewListener(listener, tlsConfig)
@@ -214,7 +240,7 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 			declarative.Label{AssignTo: &status, Text: "Stopped"},
 			declarative.Label{AssignTo: &code, Text: ""},
 			declarative.Composite{Layout: declarative.HBox{MarginsZero: true}, Children: []declarative.Widget{
-				declarative.PushButton{AssignTo: &pair, Text: "Show pairing code", OnClicked: func() {
+				declarative.PushButton{AssignTo: &pair, Text: "New pairing code", OnClicked: func() {
 					if err := receiver.beginPairing(); err != nil {
 						showError(err)
 					}

@@ -6,14 +6,16 @@ import '../settings_providers.dart';
 
 class StatusDot extends ConsumerWidget {
   final bool isRegistered;
+  final bool? connected;
 
-  const StatusDot({super.key, required this.isRegistered});
+  const StatusDot({super.key, required this.isRegistered, this.connected});
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final connection = ref.watch(connectionStateProvider);
+    final isConnected =
+        connected ?? ref.watch(connectionStateProvider).isConnected;
     Color dotColor = const Color(0xFF8E8E93);
-    if (connection.isConnected) {
+    if (isConnected) {
       dotColor = const Color(0xFF34C759);
     } else if (isRegistered) {
       dotColor = const Color(0xFFFF9500);
@@ -41,18 +43,28 @@ class ConnectionDashboard extends ConsumerWidget {
   final bool compact;
   final bool isRegistered;
   final VoidCallback onTap;
+  final bool? connected;
+  final String? title;
+  final String? description;
+  final IconData icon;
+  final String tooltip;
 
   const ConnectionDashboard({
     super.key,
     this.compact = false,
     required this.isRegistered,
     required this.onTap,
+    this.connected,
+    this.title,
+    this.description,
+    this.icon = CupertinoIcons.bluetooth,
+    this.tooltip = 'Bluetooth Connections',
   });
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final connection = ref.watch(connectionStateProvider);
-    final isConnected = connection.isConnected;
+    final isConnected = connected ?? connection.isConnected;
     final connectedDeviceName = connection.connectedDeviceName;
 
     return GestureDetector(
@@ -76,11 +88,11 @@ class ConnectionDashboard extends ConsumerWidget {
           child: Row(
             children: [
               if (compact) const SizedBox(width: 4),
-              StatusDot(isRegistered: isRegistered),
+              StatusDot(isRegistered: isRegistered, connected: isConnected),
               if (compact) ...[
                 const SizedBox(width: 8),
                 Text(
-                  isConnected ? "Connected" : "Disconnected",
+                  title ?? (isConnected ? "Connected" : "Disconnected"),
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
@@ -97,7 +109,7 @@ class ConnectionDashboard extends ConsumerWidget {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        isConnected ? "Connected" : "Not Connected",
+                        title ?? (isConnected ? "Connected" : "Not Connected"),
                         style: TextStyle(
                           fontSize: 16,
                           fontWeight: FontWeight.w700,
@@ -106,14 +118,17 @@ class ConnectionDashboard extends ConsumerWidget {
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        isConnected
-                            ? "Connected to ${connectedDeviceName ?? 'Host Laptop'}"
-                            : "Tap to connect or pair a device",
-                        maxLines: 1,
+                        description ??
+                            (isConnected
+                                ? "Connected to ${connectedDeviceName ?? 'Host Laptop'}"
+                                : "Tap to connect or pair a device"),
+                        maxLines: description == null ? 1 : 3,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
                           fontSize: 12,
-                          color: context.palette.ink.withValues(alpha: 0.4),
+                          color: context.palette.ink.withValues(
+                            alpha: description == null ? 0.4 : 0.65,
+                          ),
                         ),
                       ),
                     ],
@@ -122,12 +137,12 @@ class ConnectionDashboard extends ConsumerWidget {
               ],
               IconButton(
                 onPressed: onTap,
-                icon: const Icon(CupertinoIcons.bluetooth),
+                icon: Icon(icon),
                 color: context.palette.ink.withValues(alpha: 0.8),
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints(),
                 iconSize: compact ? 18 : 22,
-                tooltip: "Bluetooth Connections",
+                tooltip: tooltip,
               ),
             ],
           ),

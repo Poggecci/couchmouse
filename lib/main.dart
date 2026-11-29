@@ -12,9 +12,11 @@ import 'settings_providers.dart';
 import 'settings_store.dart';
 import 'gamepad_state.dart';
 import 'keyboard_layouts.dart';
-import 'lan_mouse_screen.dart';
+import 'lan_mouse_output.dart';
 import 'mouse_input.dart';
 import 'pages_launcher.dart';
+import 'pages_navigation.dart'
+    if (dart.library.js_interop) 'pages_navigation.web.dart';
 import 'widgets/trackpad.dart';
 import 'widgets/scroll_wheel.dart';
 import 'widgets/click_buttons.dart';
@@ -25,9 +27,13 @@ import 'widgets/bluetooth_devices_sheet.dart';
 import 'widgets/walkthrough_dialog.dart';
 import 'widgets/gamepad_view.dart';
 import 'widgets/typing_box.dart';
+import 'widgets/lan_connection_sheet.dart';
+
+const _pagesPreview = bool.fromEnvironment('COUCHMOUSE_PAGES_PREVIEW');
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  final pairingCode = kIsWeb && !_pagesPreview ? takePairingCode() : null;
   if (kIsWeb) {
     LicenseRegistry.addLicense(() async* {
       final license = await rootBundle.loadString(
@@ -75,7 +81,7 @@ void main() async {
         sharedPreferencesProvider.overrideWithValue(prefs),
         settingsStoreProvider.overrideWithValue(settings),
       ],
-      child: const CouchMouseApp(),
+      child: CouchMouseApp(initialPairingCode: pairingCode),
     ),
   );
 }
@@ -90,7 +96,9 @@ enum _TextSource {
 }
 
 class CouchMouseApp extends ConsumerWidget {
-  const CouchMouseApp({super.key});
+  const CouchMouseApp({super.key, this.initialPairingCode});
+
+  final String? initialPairingCode;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -106,17 +114,17 @@ class CouchMouseApp extends ConsumerWidget {
         value: Theme.of(context).appBarTheme.systemOverlayStyle!,
         child: child!,
       ),
-      home: !kIsWeb
-          ? const HomeScreen()
-          : const bool.fromEnvironment('COUCHMOUSE_PAGES_PREVIEW')
+      home: kIsWeb && _pagesPreview
           ? const PagesLauncher()
-          : const LanMouseScreen(),
+          : HomeScreen(initialPairingCode: initialPairingCode),
     );
   }
 }
 
 class HomeScreen extends ConsumerStatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.initialPairingCode});
+
+  final String? initialPairingCode;
 
   @override
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
@@ -125,7 +133,10 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
   static const _channel = MethodChannel('com.example.couchmouse/hid');
-  final _mouse = MouseInput(AndroidMouseOutput());
+  late final _lan = kIsWeb ? LanMouseOutput(Uri.base) : null;
+  late final _mouse = MouseInput(_lan ?? AndroidMouseOutput());
+  bool _resumeLan = false;
+  bool _wasLanReady = false;
 
   bool _isSupported = true;
   bool _permissionsGranted = false;
@@ -183,6 +194,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       });
     });
     _builtInKeyboardController = TextEditingController(text: " ");
+    if (_lan case final lan?) {
+      _permissionsGranted = true;
+      lan.addListener(_lanConnectionChanged);
+      lan.connect(pairingCode: widget.initialPairingCode);
+      return;
+    }
     _checkSupportAndPermissions();
     _setupPlatformChannel();
     _syncGamepadReportRateToNative(ref.read(gamepadReportRateProvider));
@@ -191,8 +208,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   @override
   void dispose() {
-    _interruptKeyboardInput();
+    if (_lan == null) _interruptKeyboardInput();
     _mouse.release();
+    _lan?.removeListener(_lanConnectionChanged);
+    _lan?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _builtInKeyboardFocusNode.dispose();
     _builtInKeyboardController.dispose();
@@ -576,6 +595,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_lan case final lan?) {
+      if (state == AppLifecycleState.resumed && _resumeLan) {
+        _resumeLan = false;
+        lan.connect();
+      } else if ((state == AppLifecycleState.hidden ||
+              state == AppLifecycleState.paused ||
+              state == AppLifecycleState.detached) &&
+          (lan.status == LanStatus.ready ||
+              lan.status == LanStatus.reconnecting)) {
+        _resumeLan = true;
+        _mouse.release();
+        lan.disconnect();
+      }
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
       if (!_keyboardInputFocused) {
         setState(() => _keyboardInputFocused = true);
@@ -655,7 +689,61 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     mouse: _mouse,
     onChanged: () => setState(() {}),
     compact: compact,
+    immediate: _lan != null,
   );
+
+  void _lanConnectionChanged() {
+    final ready = _lan!.status == LanStatus.ready;
+    if (_wasLanReady && !ready) _mouse.release();
+    _wasLanReady = ready;
+    setState(() {});
+  }
+
+  Widget _connectionDashboard({required bool compact}) {
+    final lan = _lan;
+    if (lan == null) {
+      return ConnectionDashboard(
+        compact: compact,
+        isRegistered: _isRegistered,
+        onTap: _showBluetoothDevicesBottomSheet,
+      );
+    }
+    final status = lan.status;
+    return ConnectionDashboard(
+      compact: compact,
+      isRegistered: status != LanStatus.disconnected,
+      connected: status == LanStatus.ready,
+      title: switch (status) {
+        LanStatus.pairing => 'Pair with Cheese Board',
+        LanStatus.awaitingApproval => 'Approve on your computer',
+        LanStatus.ready => 'Connected',
+        LanStatus.disconnected =>
+          lan.error == null
+              ? 'Connect to Cheese Board'
+              : 'Connection interrupted',
+        LanStatus.connecting => 'Connecting…',
+        LanStatus.reconnecting => 'Reconnecting…',
+      },
+      description:
+          lan.error ??
+          switch (status) {
+            LanStatus.pairing => 'Scan the QR code in Cheese Board',
+            LanStatus.awaitingApproval => 'Select Approve in Cheese Board',
+            LanStatus.ready => 'Cheese Board · ${lan.origin.authority}',
+            LanStatus.disconnected => 'Tap to connect',
+            LanStatus.connecting ||
+            LanStatus.reconnecting => 'Connecting to Cheese Board',
+          },
+      icon: Icons.desktop_windows_rounded,
+      tooltip: 'Cheese Board connection',
+      onTap: () => showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => LanConnectionSheet(connection: lan),
+      ),
+    );
+  }
 
   Future<bool> _sendKeyboardReport() {
     List<int> bytes = List.filled(8, 0);
@@ -1592,7 +1680,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       trackball:
           settings.trackball &&
           _keyboardInputFocused &&
-          _isRegistered &&
+          (_lan != null || _isRegistered) &&
           hostAddress != null,
       trackballFriction: settings.trackballFriction,
       onReport: _mouse.move,
@@ -1602,44 +1690,46 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   Widget _buildPortraitLayout(
     CouchMouseSettings settings,
-    String? hostAddress,
-  ) {
+    String? hostAddress, {
+    bool compact = false,
+  }) {
+    final mouseEnabled = _lan == null || hostAddress != null;
     return Stack(
       children: [
         Column(
           children: [
-            ConnectionDashboard(
-              compact: false,
-              isRegistered: _isRegistered,
-              onTap: _showBluetoothDevicesBottomSheet,
-            ),
+            _connectionDashboard(compact: compact),
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    return Row(
-                      children: [
-                        Expanded(
-                          child: _buildTrackpad(
-                            height: constraints.maxHeight,
-                            borderOpacity: 0.1,
-                            settings: settings,
-                            hostAddress: hostAddress,
+                child: IgnorePointer(
+                  ignoring: !mouseEnabled,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      return Row(
+                        children: [
+                          Expanded(
+                            child: _buildTrackpad(
+                              height: constraints.maxHeight,
+                              borderOpacity: 0.1,
+                              settings: settings,
+                              hostAddress: hostAddress,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        ScrollWheel(
-                          height: constraints.maxHeight,
-                          scrollSensitivity: _scrollSensitivity,
-                          invertScroll: _invertTwoFingerScroll,
-                          scrollMomentum: _scrollMomentum,
-                          onScroll: (wheel) =>
-                              _mouse.move(dx: 0, dy: 0, wheel: wheel),
-                        ),
-                      ],
-                    );
-                  },
+                          const SizedBox(width: 12),
+                          ScrollWheel(
+                            key: _lan == null ? null : ValueKey(hostAddress),
+                            height: constraints.maxHeight,
+                            scrollSensitivity: _scrollSensitivity,
+                            invertScroll: _invertTwoFingerScroll,
+                            scrollMomentum: _scrollMomentum,
+                            onScroll: (wheel) =>
+                                _mouse.move(dx: 0, dy: 0, wheel: wheel),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
@@ -1655,22 +1745,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             ] else
               GestureDetector(
                 behavior: HitTestBehavior.translucent,
-                onVerticalDragStart: (details) {
-                  _swipeDragDistance = 0.0;
-                },
-                onVerticalDragUpdate: (details) {
-                  if (details.primaryDelta != null) {
-                    _swipeDragDistance += details.primaryDelta!;
-                    if (_swipeDragDistance < -30.0) {
-                      if (!_keyboardMode) {
-                        _toggleKeyboardMode();
-                      } else {
-                        _builtInKeyboardFocusNode.requestFocus();
-                      }
-                      _swipeDragDistance = 0.0;
-                    }
-                  }
-                },
+                onVerticalDragStart: _lan != null
+                    ? null
+                    : (details) {
+                        _swipeDragDistance = 0.0;
+                      },
+                onVerticalDragUpdate: _lan != null
+                    ? null
+                    : (details) {
+                        if (details.primaryDelta != null) {
+                          _swipeDragDistance += details.primaryDelta!;
+                          if (_swipeDragDistance < -30.0) {
+                            if (!_keyboardMode) {
+                              _toggleKeyboardMode();
+                            } else {
+                              _builtInKeyboardFocusNode.requestFocus();
+                            }
+                            _swipeDragDistance = 0.0;
+                          }
+                        }
+                      },
                 onHorizontalDragStart: (details) {
                   _horizontalSwipeDragDistance = 0.0;
                 },
@@ -1684,13 +1778,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   }
                 },
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                  child: _buildClickButtons(compact: false),
+                  padding: EdgeInsets.fromLTRB(
+                    16,
+                    compact ? 8 : 16,
+                    16,
+                    compact ? 8 : 16,
+                  ),
+                  child: IgnorePointer(
+                    ignoring: !mouseEnabled,
+                    child: _buildClickButtons(compact: compact),
+                  ),
                 ),
               ),
           ],
         ),
-        if (!_typingBox)
+        if (_lan == null && !_typingBox)
           Positioned(left: 0, top: 0, child: _buildHiddenTextField()),
       ],
     );
@@ -1711,11 +1813,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         ),
         child: Column(
           children: [
-            ConnectionDashboard(
-              compact: true,
-              isRegistered: _isRegistered,
-              onTap: _showBluetoothDevicesBottomSheet,
-            ),
+            _connectionDashboard(compact: true),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
@@ -1887,18 +1985,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
-    final hostAddress = ref.watch(
-      connectionStateProvider.select(
-        (state) => state.isConnected ? state.connectedDeviceAddress : null,
-      ),
-    );
-    final gamepadMode = ref.watch(gamepadModeProvider);
-    ref.listen<bool>(gamepadModeProvider, (previous, next) {
-      if (previous != next) _onGamepadModeChanged(next);
-    });
-    ref.listen<int>(gamepadReportRateProvider, (previous, next) {
-      if (previous != next) _syncGamepadReportRateToNative(next);
-    });
+    final lan = _lan;
+    final hostAddress = lan == null
+        ? ref.watch(
+            connectionStateProvider.select(
+              (state) =>
+                  state.isConnected ? state.connectedDeviceAddress : null,
+            ),
+          )
+        : lan.status == LanStatus.ready
+        ? lan.origin.authority
+        : null;
+    final gamepadMode = lan == null && ref.watch(gamepadModeProvider);
+    if (lan == null) {
+      ref.listen<bool>(gamepadModeProvider, (previous, next) {
+        if (previous != next) _onGamepadModeChanged(next);
+      });
+      ref.listen<int>(gamepadReportRateProvider, (previous, next) {
+        if (previous != next) _syncGamepadReportRateToNative(next);
+      });
+    }
 
     _sensitivity = settings.sensitivity;
     _mouseAcceleration = settings.mouseAcceleration;
@@ -1907,7 +2013,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     _invertTwoFingerScroll = settings.invertTwoFingerScroll;
     _scrollSensitivity = settings.effectiveScrollSensitivity;
     _scrollMomentum = settings.scrollMomentum;
-    _typingBox = settings.typingBox;
+    _typingBox = lan == null && settings.typingBox;
 
     if (!_isSupported) {
       return Scaffold(body: SafeArea(child: _buildUnsupportedView()));
@@ -1917,7 +2023,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       return Scaffold(body: SafeArea(child: _buildPermissionsView()));
     }
 
-    if (!_walkthroughChecked && settings.tutorialStatus == 'none') {
+    if (lan == null &&
+        !_walkthroughChecked &&
+        settings.tutorialStatus == 'none') {
       _walkthroughChecked = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         WalkthroughDialog.show(context, isFirstStart: true);
@@ -1983,7 +2091,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   Icon(
                     gamepadMode
                         ? CupertinoIcons.game_controller
-                        : orientation == Orientation.portrait
+                        : lan != null || orientation == Orientation.portrait
                         ? Icons.mouse_outlined
                         : CupertinoIcons.keyboard,
                     color: context.palette.ink,
@@ -2004,7 +2112,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               backgroundColor: Colors.transparent,
               elevation: 0,
               actions: [
-                if (gamepadMode)
+                if (gamepadMode || lan != null)
                   const SizedBox.shrink()
                 else if (orientation == Orientation.portrait)
                   IconButton(
@@ -2032,6 +2140,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       drawer: showFullKeyboard
           ? null
           : ControlDrawer(
+              mouseOnly: lan != null,
               holdLockActive: _holdLockActive,
               onShowWalkthrough: () {
                 _scaffoldKey.currentState?.closeDrawer();
@@ -2065,8 +2174,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   duration: const Duration(milliseconds: 150),
                   child: showFullKeyboard
                       ? _buildForcedLandscapeKeyboardLayout()
-                      : (orientation == Orientation.portrait
-                            ? _buildPortraitLayout(settings, hostAddress)
+                      : (orientation == Orientation.portrait || lan != null
+                            ? _buildPortraitLayout(
+                                settings,
+                                hostAddress,
+                                compact: orientation == Orientation.landscape,
+                              )
                             : _buildSplitLandscapeLayout(
                                 settings,
                                 hostAddress,

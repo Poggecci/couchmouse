@@ -167,7 +167,7 @@ In **Settings**, turn on **Advanced Settings** and choose **Export Settings** to
 
 ### CouchMouse Web with Cheese Board on Windows
 
-Cheese Board serves the CouchMouse trackpad directly from your computer. Open its QR code or LAN URL in your phone’s browser, enter the pairing code, and approve the request on the computer. CouchMouse Web supports pointer movement, left and right clicks, dragging, and vertical scroll. Keyboard, gamepad, and clipboard features are available in the Android Bluetooth app.
+Cheese Board serves CouchMouse directly from your computer. The browser uses the same trackpad, click buttons, scroll wheel, and mouse settings as the Android app. Keyboard, gamepad, and clipboard features are available in the Android Bluetooth app.
 
 Build the Windows x64 executable and its bundled web assets with Flutter and Go installed.
 
@@ -177,13 +177,14 @@ Build the Windows x64 executable and its bundled web assets with Flutter and Go 
 ```
 
 1. Check the selected network and select **Start**. Cheese Board prefers a connected Ethernet or Wi-Fi adapter. A PC on Ethernet and a phone on Wi-Fi can connect when both are on the same LAN. The **Desktop-only test** option (`127.0.0.1`) is for a browser on the PC itself.
-2. Scan the QR code on your phone or open the displayed LAN address. Select **Show pairing code**, enter it in the browser, and select **Approve** on the desktop. Use **Revoke** to require a new pairing or **Stop** to close the listener.
+2. Scan the QR code and select **Approve** on the desktop. Cheese Board replaces unused QR codes when they expire. **New pairing code** displays a fresh QR code for another phone. If you open the address manually, tap the connection card and enter the code shown in Cheese Board.
+3. CouchMouse retries interrupted connections automatically. If it cannot reconnect, check that both devices are on the same network and Cheese Board is running, then open the connection card and tap **Retry**. Use **Revoke** on the desktop to require a new pairing, or **Stop** to close the listener.
 
 For direct-IP testing over HTTP, explicitly enable the option for a trusted test network. To use HTTPS and WSS, start Cheese Board with `-cert` and `-key` pointing to PEM files. Supply `-hostname` for a certificate name that resolves to the selected Windows LAN address. The phone must trust the issuing CA. Windows Firewall may require allowing Cheese Board on the private network.
 
 ### GitHub Pages preview
 
-Open [CouchMouse Web Preview](https://poggecci.github.io/couchmouse/) and enter the address displayed in Cheese Board. The preview opens the trackpad and pairing screen served by your computer. You can also scan Cheese Board’s QR code directly.
+Scan Cheese Board’s QR code for one-step pairing. If you need to open the plain LAN address manually, the [CouchMouse Web Preview](https://poggecci.github.io/couchmouse/) can open it for you.
 
 The Pages preview is a launcher. The phone loads the trackpad from the Windows LAN address so the page, pairing requests, and WebSocket share an origin. This supports browsers that block a public HTTPS page from opening a plain WebSocket to a LAN address. GitHub Pages serves the launcher, and the phone sends input directly to Cheese Board.
 

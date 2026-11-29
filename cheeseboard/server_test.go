@@ -184,6 +184,75 @@ func TestSecureSessionMotionButtonsAndReleaseOnRevocation(t *testing.T) {
 	}
 }
 
+func TestQRLoadsAppAndRequiresOneTimeDesktopApproval(t *testing.T) {
+	b, client, _ := testBoard(t, false)
+	if err := b.beginPairing(); err != nil {
+		t.Fatal(err)
+	}
+	code, _, _, _ := b.status()
+	link, err := url.Parse(b.pairingURL(code))
+	if err != nil || link.Query().Get("pair") != code {
+		t.Fatalf("QR does not carry the current pairing code: %v", err)
+	}
+	response, err := client.Get(link.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != 200 || response.Header.Get("Cache-Control") != "no-store" ||
+		response.Header.Get("Referrer-Policy") != "no-referrer" || len(response.Cookies()) != 0 {
+		t.Fatalf("unexpected QR landing response: %s", response.Status)
+	}
+
+	result := make(chan int, 1)
+	go func() {
+		reply, err := postCode(client, b.origin, b.origin, link.Query().Get("pair"))
+		if err != nil {
+			result <- 0
+			return
+		}
+		reply.Body.Close()
+		result <- reply.StatusCode
+	}()
+	waitPending(t, b)
+	select {
+	case status := <-result:
+		t.Fatalf("pairing returned %d before approval", status)
+	default:
+	}
+	b.approve()
+	if status := <-result; status != 204 {
+		t.Fatalf("pairing after approval = %d", status)
+	}
+	response, err = postCode(client, b.origin, b.origin, code)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != 403 {
+		t.Fatalf("QR code replay = %s", response.Status)
+	}
+}
+
+func TestPingReturnsPong(t *testing.T) {
+	b, client, _ := testBoard(t, false)
+	pairBrowser(t, b, client)
+	conn, _, err := dialBrowser(b, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ping"}`)); err != nil {
+		t.Fatal(err)
+	}
+	_, data, err := conn.Read(ctx)
+	if err != nil || string(data) != "pong" {
+		t.Fatalf("heartbeat reply = %q, error = %v", data, err)
+	}
+}
+
 func TestLeaseReleasesHeldButton(t *testing.T) {
 	b, client, mouse := testBoard(t, false)
 	pairBrowser(t, b, client)

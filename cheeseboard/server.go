@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -89,13 +90,17 @@ func (b *board) beginPairing() error {
 	return nil
 }
 
+func (b *board) pairingURL(code string) string {
+	return b.origin + "/?" + url.Values{"pair": {code}}.Encode()
+}
+
 func (b *board) approve() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.pending == nil {
 		return
 	}
-	if b.closed || time.Now().After(b.expires) {
+	if b.closed {
 		b.rejectPending()
 		return
 	}
@@ -182,6 +187,9 @@ func (b *board) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		// Each desktop executable ships a matched client and protocol.
 		w.Header().Set("Cache-Control", "no-cache")
+		if r.URL.Query().Has("pair") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		b.assets.ServeHTTP(w, r)
 	}
 }
@@ -316,12 +324,13 @@ func (b *board) input(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return
 		}
+		reply := "ack"
 		if ping {
 			deadline = now.Add(inputLease)
-			continue
+			reply = "pong"
 		}
-		writeCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-		err = conn.Write(writeCtx, websocket.MessageText, []byte("ack"))
+		writeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		err = conn.Write(writeCtx, websocket.MessageText, []byte(reply))
 		cancel()
 		if err != nil {
 			return

@@ -20,3 +20,22 @@ Uri? parseBrowserAddress(String address) {
 external void _assign(JSString address);
 
 void openCheeseBoard(Uri address) => _assign(address.toString().toJS);
+
+@JS('history.replaceState')
+external void _replaceState(JSAny? state, JSString unused, JSString url);
+
+String? takePairingCode() {
+  final address = Uri.base;
+  final parameters = Map.of(address.queryParametersAll);
+  final codes = parameters.remove('pair');
+  if (codes == null) return null;
+  final clean = Uri(
+    path: address.path,
+    queryParameters: parameters.isEmpty ? null : parameters,
+    fragment: address.hasFragment ? address.fragment : null,
+  );
+  _replaceState(null, ''.toJS, clean.toString().toJS);
+  return codes.length == 1 && RegExp(r'^\d{8}$').hasMatch(codes.single)
+      ? codes.single
+      : null;
+}

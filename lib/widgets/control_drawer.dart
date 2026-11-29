@@ -8,6 +8,7 @@ import '../gamepad_state.dart';
 import '../keyboard_layouts.dart';
 
 class ControlDrawer extends ConsumerStatefulWidget {
+  final bool mouseOnly;
   final bool holdLockActive;
   final void Function(bool) onHoldLockChanged;
   final VoidCallback onResetHidState;
@@ -18,6 +19,7 @@ class ControlDrawer extends ConsumerStatefulWidget {
 
   const ControlDrawer({
     super.key,
+    this.mouseOnly = false,
     required this.holdLockActive,
     required this.onHoldLockChanged,
     required this.onResetHidState,
@@ -271,135 +273,145 @@ class _ControlDrawerState extends ConsumerState<ControlDrawer> {
                     ),
                   ),
 
-                  _buildSectionHeader("LANDSCAPE"),
+                  if (!widget.mouseOnly) ...[
+                    _buildSectionHeader("LANDSCAPE"),
 
-                  _buildSettingsRow(
-                    title: "Trackpad Left-Side",
-                    subtitle: "Positions trackpad on the left",
-                    control: Switch.adaptive(
-                      activeThumbColor: context.palette.ink,
-                      value: settings.trackpadOnLeft,
-                      onChanged: notifier.updateTrackpadOnLeft,
+                    _buildSettingsRow(
+                      title: "Trackpad Left-Side",
+                      subtitle: "Positions trackpad on the left",
+                      control: Switch.adaptive(
+                        activeThumbColor: context.palette.ink,
+                        value: settings.trackpadOnLeft,
+                        onChanged: notifier.updateTrackpadOnLeft,
+                      ),
                     ),
-                  ),
 
-                  _buildDivider(),
+                    _buildDivider(),
 
-                  _buildSettingsRow(
-                    title: "Keyboard Layout",
-                    subtitle: "Select keyboard key layout",
-                    control: SizedBox(
-                      width: 112,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 0,
-                        ),
-                        decoration: BoxDecoration(
-                          color: context.palette.surface,
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: context.palette.ink.withValues(alpha: 0.08),
+                    _buildSettingsRow(
+                      title: "Keyboard Layout",
+                      subtitle: "Select keyboard key layout",
+                      control: SizedBox(
+                        width: 112,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 0,
+                          ),
+                          decoration: BoxDecoration(
+                            color: context.palette.surface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(
+                              color: context.palette.ink.withValues(
+                                alpha: 0.08,
+                              ),
+                            ),
+                          ),
+                          child: DropdownButton<KeyboardKind>(
+                            isExpanded: true,
+                            isDense: true,
+                            value: settings.keyboardKind,
+                            menuWidth: 220,
+                            dropdownColor: context.palette.paper,
+                            underline: const SizedBox(),
+                            icon: Icon(
+                              CupertinoIcons.chevron_down,
+                              size: 12,
+                              color: context.palette.ink.withValues(
+                                alpha: 0.54,
+                              ),
+                            ),
+                            style: Theme.of(context).textTheme.bodyMedium!
+                                .copyWith(
+                                  color: context.palette.ink,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12,
+                                ),
+                            onChanged: (val) {
+                              if (val != null) {
+                                widget.onKeyboardKindChanged(val);
+                              }
+                            },
+                            // Full names don't fit here, so the closed button
+                            // shows only the size; the menu lists full names.
+                            selectedItemBuilder: (context) => [
+                              for (final kind in KeyboardKind.values)
+                                Text(
+                                  RegExp(r'\d+%').firstMatch(kind.name)![0]!,
+                                ),
+                            ],
+                            items: KeyboardKind.values.map((kind) {
+                              return DropdownMenuItem<KeyboardKind>(
+                                value: kind,
+                                child: Padding(
+                                  padding: const EdgeInsets.only(right: 8.0),
+                                  child: Text(kind.name),
+                                ),
+                              );
+                            }).toList(),
                           ),
                         ),
-                        child: DropdownButton<KeyboardKind>(
-                          isExpanded: true,
-                          isDense: true,
-                          value: settings.keyboardKind,
-                          menuWidth: 220,
-                          dropdownColor: context.palette.paper,
-                          underline: const SizedBox(),
-                          icon: Icon(
-                            CupertinoIcons.chevron_down,
-                            size: 12,
-                            color: context.palette.ink.withValues(alpha: 0.54),
-                          ),
-                          style: Theme.of(context).textTheme.bodyMedium!
-                              .copyWith(
-                                color: context.palette.ink,
-                                fontWeight: FontWeight.w600,
-                                fontSize: 12,
-                              ),
-                          onChanged: (val) {
-                            if (val != null) {
-                              widget.onKeyboardKindChanged(val);
-                            }
-                          },
-                          // Full names don't fit here, so the closed button
-                          // shows only the size; the menu lists full names.
-                          selectedItemBuilder: (context) => [
-                            for (final kind in KeyboardKind.values)
-                              Text(RegExp(r'\d+%').firstMatch(kind.name)![0]!),
-                          ],
-                          items: KeyboardKind.values.map((kind) {
-                            return DropdownMenuItem<KeyboardKind>(
-                              value: kind,
-                              child: Padding(
-                                padding: const EdgeInsets.only(right: 8.0),
-                                child: Text(kind.name),
-                              ),
-                            );
-                          }).toList(),
+                      ),
+                    ),
+
+                    _buildDivider(),
+
+                    _buildSettingsRow(
+                      title: "HoldLock Mode",
+                      subtitle: "Locks modifier and layout keys",
+                      control: Switch.adaptive(
+                        activeThumbColor: context.palette.ink,
+                        value: widget.holdLockActive,
+                        onChanged: widget.onHoldLockChanged,
+                      ),
+                    ),
+
+                    _buildSectionHeader("HELP"),
+
+                    ListTile(
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                      ),
+                      leading: Icon(
+                        CupertinoIcons.play_circle,
+                        color: context.palette.ink.withValues(alpha: 0.8),
+                        size: 20,
+                      ),
+                      title: Text(
+                        "App Walkthrough Tutorial",
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: context.palette.ink,
+                        ),
+                      ),
+                      subtitle: Text(
+                        "Guide on connection and gestures",
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: context.palette.ink.withValues(alpha: 0.4),
+                        ),
+                      ),
+                      onTap: widget.onShowWalkthrough,
+                    ),
+
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+                      child: Text(
+                        "Connecting to a computer\n\n"
+                        "1. Open your host device's (PC, Mac, Linux) standard Bluetooth (BT) settings.\n\n"
+                        "2. Unpair your phone from the host and unpair the host from your phone.\n\n"
+                        "3. Open the connection tab on the app (the bar with the Bluetooth ᛒ icon at its right) and press \"Make Discoverable\".\n\n"
+                        "4. Ensure host Bluetooth is ON and look for your phone name in the available devices list.\n\n"
+                        "5. Go through the pairing flow. After pairing, you should be connected. On subsequent app opens you can simply connect using the in-app paired devices menu.",
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: context.palette.ink.withValues(alpha: 0.65),
+                          height: 1.5,
                         ),
                       ),
                     ),
-                  ),
-
-                  _buildDivider(),
-
-                  _buildSettingsRow(
-                    title: "HoldLock Mode",
-                    subtitle: "Locks modifier and layout keys",
-                    control: Switch.adaptive(
-                      activeThumbColor: context.palette.ink,
-                      value: widget.holdLockActive,
-                      onChanged: widget.onHoldLockChanged,
-                    ),
-                  ),
-
-                  _buildSectionHeader("HELP"),
-
-                  ListTile(
-                    contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-                    leading: Icon(
-                      CupertinoIcons.play_circle,
-                      color: context.palette.ink.withValues(alpha: 0.8),
-                      size: 20,
-                    ),
-                    title: Text(
-                      "App Walkthrough Tutorial",
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                        color: context.palette.ink,
-                      ),
-                    ),
-                    subtitle: Text(
-                      "Guide on connection and gestures",
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: context.palette.ink.withValues(alpha: 0.4),
-                      ),
-                    ),
-                    onTap: widget.onShowWalkthrough,
-                  ),
-
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-                    child: Text(
-                      "Connecting to a computer\n\n"
-                      "1. Open your host device's (PC, Mac, Linux) standard Bluetooth (BT) settings.\n\n"
-                      "2. Unpair your phone from the host and unpair the host from your phone.\n\n"
-                      "3. Open the connection tab on the app (the bar with the Bluetooth ᛒ icon at its right) and press \"Make Discoverable\".\n\n"
-                      "4. Ensure host Bluetooth is ON and look for your phone name in the available devices list.\n\n"
-                      "5. Go through the pairing flow. After pairing, you should be connected. On subsequent app opens you can simply connect using the in-app paired devices menu.",
-                      style: TextStyle(
-                        fontSize: 11,
-                        color: context.palette.ink.withValues(alpha: 0.65),
-                        height: 1.5,
-                      ),
-                    ),
-                  ),
+                  ],
 
                   _buildSectionHeader("ADVANCED"),
 
@@ -417,18 +429,20 @@ class _ControlDrawerState extends ConsumerState<ControlDrawer> {
                   if (_showAdvanced) ...[
                     _buildDivider(),
 
-                    _buildSettingsRow(
-                      title: "Rich Typing Mode",
-                      subtitle:
-                          "Adds a text box for full native system keyboard functionality",
-                      control: Switch.adaptive(
-                        activeThumbColor: context.palette.ink,
-                        value: settings.typingBox,
-                        onChanged: notifier.updateTypingBox,
+                    if (!widget.mouseOnly) ...[
+                      _buildSettingsRow(
+                        title: "Rich Typing Mode",
+                        subtitle:
+                            "Adds a text box for full native system keyboard functionality",
+                        control: Switch.adaptive(
+                          activeThumbColor: context.palette.ink,
+                          value: settings.typingBox,
+                          onChanged: notifier.updateTypingBox,
+                        ),
                       ),
-                    ),
 
-                    _buildDivider(),
+                      _buildDivider(),
+                    ],
 
                     _buildSettingsRow(
                       title: "Dark Mode",
@@ -440,94 +454,97 @@ class _ControlDrawerState extends ConsumerState<ControlDrawer> {
                       ),
                     ),
 
-                    _buildDivider(),
-
-                    _buildSettingsRow(
-                      title: "Gamepad Mode",
-                      subtitle:
-                          "Send this device's physical controls as a gamepad",
-                      control: Switch.adaptive(
-                        key: const Key('gamepadModeSwitch'),
-                        activeThumbColor: context.palette.ink,
-                        value: gamepadMode,
-                        onChanged: (value) => ref
-                            .read(gamepadModeProvider.notifier)
-                            .setEnabled(value),
-                      ),
-                    ),
-
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            "Gamepad Report Rate",
-                            style: TextStyle(
-                              fontWeight: FontWeight.w600,
-                              fontSize: 14,
-                              color: context.palette.ink,
-                            ),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            "Lower it if inputs lag or drop; raise it for smoother sticks",
-                            style: TextStyle(
-                              fontSize: 11,
-                              color: context.palette.ink.withValues(alpha: 0.5),
-                            ),
-                          ),
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              for (final hz
-                                  in SettingsNotifier.gamepadReportRates)
-                                Expanded(
-                                  child: _RateOption(
-                                    key: Key('gamepadRate_$hz'),
-                                    hz: hz,
-                                    selected: hz == gamepadRate,
-                                    onTap: () => ref
-                                        .read(
-                                          gamepadReportRateProvider.notifier,
-                                        )
-                                        .setRate(hz),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-
-                    _buildDivider(),
-
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                      ),
-                      leading: Icon(
-                        CupertinoIcons.refresh_thin,
-                        color: Colors.redAccent.withValues(alpha: 0.8),
-                        size: 20,
-                      ),
-                      title: const Text(
-                        "Reset HID Profile State",
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: Colors.redAccent,
+                    if (!widget.mouseOnly) ...[
+                      _buildDivider(),
+                      _buildSettingsRow(
+                        title: "Gamepad Mode",
+                        subtitle:
+                            "Send this device's physical controls as a gamepad",
+                        control: Switch.adaptive(
+                          key: const Key('gamepadModeSwitch'),
+                          activeThumbColor: context.palette.ink,
+                          value: gamepadMode,
+                          onChanged: (value) => ref
+                              .read(gamepadModeProvider.notifier)
+                              .setEnabled(value),
                         ),
                       ),
-                      onTap: () {
-                        widget.onResetHidState();
-                        Navigator.pop(context);
-                        _showSnackBar(
-                          "Bluetooth Keyboard/Mouse State Reset",
-                          const Duration(seconds: 1),
-                        );
-                      },
-                    ),
+
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              "Gamepad Report Rate",
+                              style: TextStyle(
+                                fontWeight: FontWeight.w600,
+                                fontSize: 14,
+                                color: context.palette.ink,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              "Lower it if inputs lag or drop; raise it for smoother sticks",
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: context.palette.ink.withValues(
+                                  alpha: 0.5,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              children: [
+                                for (final hz
+                                    in SettingsNotifier.gamepadReportRates)
+                                  Expanded(
+                                    child: _RateOption(
+                                      key: Key('gamepadRate_$hz'),
+                                      hz: hz,
+                                      selected: hz == gamepadRate,
+                                      onTap: () => ref
+                                          .read(
+                                            gamepadReportRateProvider.notifier,
+                                          )
+                                          .setRate(hz),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+
+                      _buildDivider(),
+
+                      ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                        ),
+                        leading: Icon(
+                          CupertinoIcons.refresh_thin,
+                          color: Colors.redAccent.withValues(alpha: 0.8),
+                          size: 20,
+                        ),
+                        title: const Text(
+                          "Reset HID Profile State",
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.redAccent,
+                          ),
+                        ),
+                        onTap: () {
+                          widget.onResetHidState();
+                          Navigator.pop(context);
+                          _showSnackBar(
+                            "Bluetooth Keyboard/Mouse State Reset",
+                            const Duration(seconds: 1),
+                          );
+                        },
+                      ),
+                    ],
 
                     ListTile(
                       contentPadding: const EdgeInsets.symmetric(
@@ -570,60 +587,62 @@ class _ControlDrawerState extends ConsumerState<ControlDrawer> {
                         }
                       },
                     ),
-                    _buildSectionHeader("SETTINGS BACKUP"),
+                    if (!widget.mouseOnly) ...[
+                      _buildSectionHeader("SETTINGS BACKUP"),
 
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                      ),
-                      leading: Icon(
-                        Icons.file_upload_outlined,
-                        color: context.palette.ink.withValues(alpha: 0.8),
-                        size: 20,
-                      ),
-                      title: Text(
-                        "Export Settings",
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: context.palette.ink,
+                      ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
                         ),
-                      ),
-                      subtitle: Text(
-                        "Save your settings to a backup file",
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: context.palette.ink.withValues(alpha: 0.4),
+                        leading: Icon(
+                          Icons.file_upload_outlined,
+                          color: context.palette.ink.withValues(alpha: 0.8),
+                          size: 20,
                         ),
-                      ),
-                      onTap: widget.onExportSettings,
-                    ),
-                    ListTile(
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                      ),
-                      leading: Icon(
-                        Icons.file_download_outlined,
-                        color: context.palette.ink.withValues(alpha: 0.8),
-                        size: 20,
-                      ),
-                      title: Text(
-                        "Import Settings",
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: context.palette.ink,
+                        title: Text(
+                          "Export Settings",
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: context.palette.ink,
+                          ),
                         ),
-                      ),
-                      subtitle: Text(
-                        "Replace current settings from a backup file",
-                        style: TextStyle(
-                          fontSize: 11,
-                          color: context.palette.ink.withValues(alpha: 0.4),
+                        subtitle: Text(
+                          "Save your settings to a backup file",
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: context.palette.ink.withValues(alpha: 0.4),
+                          ),
                         ),
+                        onTap: widget.onExportSettings,
                       ),
-                      onTap: widget.onImportSettings,
-                    ),
+                      ListTile(
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                        ),
+                        leading: Icon(
+                          Icons.file_download_outlined,
+                          color: context.palette.ink.withValues(alpha: 0.8),
+                          size: 20,
+                        ),
+                        title: Text(
+                          "Import Settings",
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                            color: context.palette.ink,
+                          ),
+                        ),
+                        subtitle: Text(
+                          "Replace current settings from a backup file",
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: context.palette.ink.withValues(alpha: 0.4),
+                          ),
+                        ),
+                        onTap: widget.onImportSettings,
+                      ),
+                    ],
                   ],
                 ],
               ),
