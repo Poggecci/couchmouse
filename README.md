@@ -176,8 +176,8 @@ Build the Windows x64 executable and its bundled web assets with Flutter and Go 
 .\build\cheeseboard\CheeseBoard.exe
 ```
 
-1. Choose a network address and select **Start**. The loopback address works for browser testing on the same computer. For a phone, choose the Windows address on the same LAN.
-2. Open the displayed URL. Select **Show pairing code**, enter it in the browser, and select **Approve** on the desktop. Use **Revoke** to require a new pairing or **Stop** to close the listener.
+1. Check the selected network and select **Start**. Cheese Board prefers a connected Ethernet or Wi-Fi adapter. A PC on Ethernet and a phone on Wi-Fi can connect when both are on the same LAN. The **Desktop-only test** option (`127.0.0.1`) is for a browser on the PC itself.
+2. Scan the QR code on your phone or open the displayed LAN address. Select **Show pairing code**, enter it in the browser, and select **Approve** on the desktop. Use **Revoke** to require a new pairing or **Stop** to close the listener.
 
 For direct-IP testing over HTTP, explicitly enable the option for a trusted test network. To use HTTPS and WSS, start Cheese Board with `-cert` and `-key` pointing to PEM files. Supply `-hostname` for a certificate name that resolves to the selected Windows LAN address. The phone must trust the issuing CA. Windows Firewall may require allowing Cheese Board on the private network.
 

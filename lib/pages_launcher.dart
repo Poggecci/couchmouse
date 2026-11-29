@@ -3,6 +3,27 @@ import 'package:flutter/material.dart';
 import 'pages_navigation.dart'
     if (dart.library.js_interop) 'pages_navigation.web.dart';
 
+bool _pointsToThisDevice(String hostname) {
+  final host = hostname.toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+  if (host == 'localhost' ||
+      host.endsWith('.localhost') ||
+      host == '0.0.0.0' ||
+      RegExp(r'^127(?:\.\d{1,3}){3}$').hasMatch(host)) {
+    return true;
+  }
+  if (!host.contains(':')) return false;
+
+  final bytes = Uri.parseIPv6Address(host);
+  if (bytes.take(15).every((byte) => byte == 0) && bytes.last <= 1) {
+    return true;
+  }
+  // IPv4-mapped forms refer to the same loopback range.
+  return bytes.take(10).every((byte) => byte == 0) &&
+      bytes[10] == 255 &&
+      bytes[11] == 255 &&
+      bytes[12] == 127;
+}
+
 class PagesLauncher extends StatefulWidget {
   const PagesLauncher({super.key});
 
@@ -15,7 +36,10 @@ class _PagesLauncherState extends State<PagesLauncher> {
 
   void _open(String input) {
     final text = input.trim();
-    final address = Uri.tryParse(text.contains('://') ? text : 'http://$text');
+    final currentPage = Uri.base;
+    final address = parseBrowserAddress(
+      text.contains('://') ? text : 'http://$text',
+    );
     if (address == null ||
         (address.scheme != 'http' && address.scheme != 'https') ||
         address.host.isEmpty ||
@@ -25,8 +49,18 @@ class _PagesLauncherState extends State<PagesLauncher> {
         address.hasQuery ||
         address.hasFragment ||
         (address.path.isNotEmpty && address.path != '/') ||
-        address.origin == Uri.base.origin) {
+        (address.scheme == currentPage.scheme &&
+            address.host == currentPage.host &&
+            address.port == currentPage.port)) {
       setState(() => _error = 'Enter the address displayed in Cheese Board.');
+      return;
+    }
+    if (_pointsToThisDevice(address.host)) {
+      setState(() {
+        _error =
+            'This address points to the device you’re using. Choose '
+            'Ethernet or Wi-Fi in Cheese Board and use the address it shows.';
+      });
       return;
     }
     openCheeseBoard(address);
@@ -61,6 +95,7 @@ class _PagesLauncherState extends State<PagesLauncher> {
                       labelText: 'Cheese Board address',
                       hintText: 'http://192.168.1.20:8787',
                       errorText: _error,
+                      errorMaxLines: 3,
                     ),
                     keyboardType: TextInputType.url,
                     textInputAction: TextInputAction.go,
