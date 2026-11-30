@@ -2,8 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:couchmouse/gamepad_state.dart';
 import 'package:couchmouse/lan_input.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+const _motionWindow = 8;
 
 void main() {
   test('a QR code only pairs after approval and is not sent again', () async {
@@ -58,14 +61,17 @@ void main() {
       await Future<void>.delayed(const Duration(milliseconds: 350));
       expect(output.status, LanStatus.ready);
 
-      for (var i = 0; i < 6; i++) {
+      for (var count = 4; count <= _motionWindow; count++) {
         output.move(dx: 1, dy: 0, wheel: 0);
-        await Future<void>.delayed(const Duration(milliseconds: 25));
+        await _until(() => board.inputs.first.length == count);
       }
-      expect(board.inputs.first, hasLength(4));
+      output.move(dx: 17, dy: 0, wheel: 0);
       output.buttons(0);
-      await _until(() => board.inputs.first.length == 5);
-      expect(board.inputs.first.last, {'type': 'buttons', 'mask': 0});
+      await _until(() => board.inputs.first.length == _motionWindow + 2);
+      expect(board.inputs.first.skip(_motionWindow), [
+        {'type': 'move', 'dx': 17, 'dy': 0, 'wheel': 0},
+        {'type': 'buttons', 'mask': 0},
+      ]);
 
       await _until(
         () => output.status == LanStatus.ready && board.sockets.length == 2,
@@ -75,6 +81,55 @@ void main() {
       output.move(dx: 27, dy: 0, wheel: 0);
       await _until(() => board.inputs.last.isNotEmpty);
       expect(board.inputs.last.single['dx'], 27);
+    },
+  );
+
+  test(
+    'preserves gamepad button and D-pad transitions under backpressure',
+    () async {
+      final board = await _TestBoard.start();
+      board.authorized = true;
+      board.supportsGamepad = true;
+      board.acknowledgeInput = false;
+      final output = LanInput(board.origin);
+      addTearDown(output.dispose);
+
+      output.connect();
+      await _until(() => output.status == LanStatus.ready);
+      for (var i = 0; i < _motionWindow; i++) {
+        output.gamepad(GamepadSnapshot(leftX: i / _motionWindow));
+      }
+      await _until(() => board.inputs.single.length == _motionWindow);
+
+      const a = 1 << GamepadButtons.a;
+      output.gamepad(const GamepadSnapshot(leftX: 0.25));
+      output.gamepad(const GamepadSnapshot(leftX: 0.5));
+      output.gamepad(const GamepadSnapshot(buttons: a));
+      output.gamepad(const GamepadSnapshot(buttons: a, leftX: 1));
+      output.gamepad(const GamepadSnapshot(buttons: a, hat: GamepadHat.up));
+      output.gamepad(const GamepadSnapshot(hat: GamepadHat.up));
+      output.gamepad(GamepadSnapshot.neutral);
+
+      final expected = [
+        [0, GamepadHat.centered, 16384, 0, 0, 0, 0, 0],
+        [a, GamepadHat.centered, 32767, 0, 0, 0, 0, 0],
+        [a, GamepadHat.up, 0, 0, 0, 0, 0, 0],
+        [0, GamepadHat.up, 0, 0, 0, 0, 0, 0],
+        [0, GamepadHat.centered, 0, 0, 0, 0, 0, 0],
+      ];
+      board.acknowledgeInput = true;
+      for (var i = 0; i < _motionWindow; i++) {
+        board.sockets.single.add('ack');
+      }
+      await _until(
+        () => board.inputs.single.length >= _motionWindow + expected.length,
+      );
+      expect(
+        board.inputs.single
+            .skip(_motionWindow)
+            .map((input) => input['gamepad']),
+        expected,
+      );
     },
   );
 
@@ -121,6 +176,7 @@ class _TestBoard {
   final sockets = <WebSocket>[];
   final inputs = <List<Map<String, dynamic>>>[];
   bool authorized = false;
+  bool supportsGamepad = false;
   bool acknowledgeInput = true;
   bool closeBeforeHeartbeat = false;
 
@@ -138,6 +194,9 @@ class _TestBoard {
     switch (request.uri.path) {
       case '/session':
         request.response.statusCode = authorized ? 204 : 401;
+        if (supportsGamepad) {
+          request.response.headers.set('x-cheese-board-gamepad', 'xinput');
+        }
       case '/pair':
         final body = await utf8.decoder.bind(request).join();
         codes.add((jsonDecode(body) as Map<String, dynamic>)['code'] as String);

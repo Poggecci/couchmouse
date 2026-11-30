@@ -1,215 +1,106 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+
 import '../app_theme.dart';
 import '../mouse_input.dart';
 
 class ClickButtons extends StatelessWidget {
-  final double height;
-  final double fontSize;
+  const ClickButtons({
+    super.key,
+    required this.compact,
+    required this.immediate,
+    required this.leftActive,
+    required this.rightActive,
+    required this.onButtonChanged,
+  });
+
   final bool compact;
   final bool immediate;
   final bool leftActive;
   final bool rightActive;
-  final void Function(TapDownDetails) onLeftTapDown;
-  final void Function(TapUpDetails) onLeftTapUp;
-  final VoidCallback onLeftTapCancel;
-  final void Function(TapDownDetails) onRightTapDown;
-  final void Function(TapUpDetails) onRightTapUp;
-  final VoidCallback onRightTapCancel;
+  final void Function(int button, bool pressed) onButtonChanged;
 
-  const ClickButtons({
-    super.key,
-    required this.height,
-    this.fontSize = 13,
-    this.compact = false,
-    this.immediate = false,
-    required this.leftActive,
-    required this.rightActive,
-    required this.onLeftTapDown,
-    required this.onLeftTapUp,
-    required this.onLeftTapCancel,
-    required this.onRightTapDown,
-    required this.onRightTapUp,
-    required this.onRightTapCancel,
-  });
+  Widget _buildButton(BuildContext context, int button) {
+    final left = button == MouseInput.left;
+    final active = left ? leftActive : rightActive;
+    final label = left ? 'LEFT' : 'RIGHT';
+    final ink = context.palette.ink;
+    const radius = Radius.circular(15);
+    void change(bool pressed) => onButtonChanged(button, pressed);
 
-  factory ClickButtons.forMouse({
-    required MouseInput mouse,
-    required VoidCallback onChanged,
-    required bool compact,
-    bool immediate = false,
-  }) {
-    void hold(int button, bool pressed) {
-      mouse.hold(button, pressed);
-      onChanged();
-    }
-
-    return ClickButtons(
-      height: compact ? 50 : 95,
-      fontSize: compact ? 11 : 13,
-      compact: compact,
-      immediate: immediate,
-      leftActive: mouse.isHeld(MouseInput.left),
-      rightActive: mouse.isHeld(MouseInput.right),
-      onLeftTapDown: (_) => hold(MouseInput.left, true),
-      onLeftTapUp: (_) => hold(MouseInput.left, false),
-      onLeftTapCancel: () => hold(MouseInput.left, false),
-      onRightTapDown: (_) => hold(MouseInput.right, true),
-      onRightTapUp: (_) => hold(MouseInput.right, false),
-      onRightTapCancel: () => hold(MouseInput.right, false),
+    final face = AnimatedContainer(
+      duration: const Duration(milliseconds: 60),
+      decoration: BoxDecoration(
+        color: active ? ink.withValues(alpha: 0.04) : Colors.transparent,
+        borderRadius: left
+            ? const BorderRadius.horizontal(left: radius)
+            : const BorderRadius.horizontal(right: radius),
+      ),
+      child: Center(
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (!compact) ...[
+              Icon(
+                Icons.mouse_outlined,
+                color: ink.withValues(alpha: active ? 0.8 : 0.15),
+                size: 22,
+              ),
+              const SizedBox(height: 6),
+            ],
+            Text(
+              compact ? label : '$label CLICK',
+              style: TextStyle(
+                color: active ? ink : ink.withValues(alpha: 0.4),
+                fontWeight: FontWeight.w600,
+                fontSize: compact ? 11 : 13,
+                letterSpacing: 0.8,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
-  }
 
-  Widget _button({
-    required GestureTapDownCallback down,
-    required GestureTapUpCallback up,
-    required VoidCallback cancel,
-    required Widget child,
-  }) {
     if (immediate) {
-      return _ImmediateButton(down: down, up: up, cancel: cancel, child: child);
+      return _ImmediateButton(onChanged: change, child: face);
     }
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
-      onTapDown: down,
-      onTapUp: up,
-      onTapCancel: cancel,
-      child: child,
+      onTapDown: (_) => change(true),
+      onTapUp: (_) => change(false),
+      onTapCancel: () => change(false),
+      child: face,
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final dividerColor = context.palette.ink.withValues(alpha: 0.08);
     return Container(
-      height: height,
+      height: compact ? 50 : 95,
       decoration: BoxDecoration(
         color: context.palette.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: context.palette.ink.withValues(alpha: 0.08),
-          width: 1.0,
-        ),
+        border: Border.all(color: dividerColor),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Expanded(
-            child: _button(
-              down: onLeftTapDown,
-              up: onLeftTapUp,
-              cancel: onLeftTapCancel,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 60),
-                decoration: BoxDecoration(
-                  color: leftActive
-                      ? context.palette.ink.withValues(alpha: 0.04)
-                      : Colors.transparent,
-                  borderRadius: const BorderRadius.only(
-                    topLeft: Radius.circular(15),
-                    bottomLeft: Radius.circular(15),
-                  ),
-                ),
-                child: Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (!compact) ...[
-                        Icon(
-                          Icons.mouse_outlined,
-                          color: leftActive
-                              ? context.palette.ink.withValues(alpha: 0.8)
-                              : context.palette.ink.withValues(alpha: 0.15),
-                          size: height < 70 ? 18 : 22,
-                        ),
-                        const SizedBox(height: 6),
-                      ],
-                      Text(
-                        compact ? "LEFT" : "LEFT CLICK",
-                        style: TextStyle(
-                          color: leftActive
-                              ? context.palette.ink
-                              : context.palette.ink.withValues(alpha: 0.4),
-                          fontWeight: FontWeight.w600,
-                          fontSize: fontSize,
-                          letterSpacing: 0.8,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-          Container(
-            width: 0.5,
-            color: context.palette.ink.withValues(alpha: 0.08),
-          ),
-          Expanded(
-            child: _button(
-              down: onRightTapDown,
-              up: onRightTapUp,
-              cancel: onRightTapCancel,
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 60),
-                decoration: BoxDecoration(
-                  color: rightActive
-                      ? context.palette.ink.withValues(alpha: 0.04)
-                      : Colors.transparent,
-                  borderRadius: const BorderRadius.only(
-                    topRight: Radius.circular(15),
-                    bottomRight: Radius.circular(15),
-                  ),
-                ),
-                child: Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      if (!compact) ...[
-                        Icon(
-                          Icons.mouse_outlined,
-                          color: rightActive
-                              ? context.palette.ink.withValues(alpha: 0.8)
-                              : context.palette.ink.withValues(alpha: 0.15),
-                          size: height < 70 ? 18 : 22,
-                        ),
-                        const SizedBox(height: 6),
-                      ],
-                      Text(
-                        compact ? "RIGHT" : "RIGHT CLICK",
-                        style: TextStyle(
-                          color: rightActive
-                              ? context.palette.ink
-                              : context.palette.ink.withValues(alpha: 0.4),
-                          fontWeight: FontWeight.w600,
-                          fontSize: fontSize,
-                          letterSpacing: 0.8,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
+          Expanded(child: _buildButton(context, MouseInput.left)),
+          Container(width: 0.5, color: dividerColor),
+          Expanded(child: _buildButton(context, MouseInput.right)),
         ],
       ),
     );
   }
 }
 
-/// The web layout reserves the button area for holds. Start the press before
-/// a second contact moves the trackpad or wins a Flutter gesture arena.
+/// Starts a hold on contact so a second finger can move the trackpad.
 class _ImmediateButton extends StatefulWidget {
-  const _ImmediateButton({
-    required this.down,
-    required this.up,
-    required this.cancel,
-    required this.child,
-  });
+  const _ImmediateButton({required this.onChanged, required this.child});
 
-  final GestureTapDownCallback down;
-  final GestureTapUpCallback up;
-  final VoidCallback cancel;
+  final ValueChanged<bool> onChanged;
   final Widget child;
 
   @override
@@ -219,44 +110,30 @@ class _ImmediateButton extends StatefulWidget {
 class _ImmediateButtonState extends State<_ImmediateButton> {
   final _pointers = <int>{};
 
+  void _releasePointer(PointerEvent event) {
+    if (_pointers.remove(event.pointer) && _pointers.isEmpty) {
+      widget.onChanged(false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) => Semantics(
     button: true,
     onTap: () {
       if (_pointers.isNotEmpty) return;
-      widget.down(TapDownDetails());
-      widget.up(TapUpDetails(kind: PointerDeviceKind.touch));
+      widget.onChanged(true);
+      widget.onChanged(false);
     },
     child: Listener(
       behavior: HitTestBehavior.opaque,
       onPointerDown: (event) {
         if (event.buttons & kPrimaryButton == 0) return;
         if (_pointers.add(event.pointer) && _pointers.length == 1) {
-          widget.down(
-            TapDownDetails(
-              globalPosition: event.position,
-              localPosition: event.localPosition,
-              kind: event.kind,
-            ),
-          );
+          widget.onChanged(true);
         }
       },
-      onPointerUp: (event) {
-        if (_pointers.remove(event.pointer) && _pointers.isEmpty) {
-          widget.up(
-            TapUpDetails(
-              globalPosition: event.position,
-              localPosition: event.localPosition,
-              kind: event.kind,
-            ),
-          );
-        }
-      },
-      onPointerCancel: (event) {
-        if (_pointers.remove(event.pointer) && _pointers.isEmpty) {
-          widget.cancel();
-        }
-      },
+      onPointerUp: _releasePointer,
+      onPointerCancel: _releasePointer,
       child: widget.child,
     ),
   );

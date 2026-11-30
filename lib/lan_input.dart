@@ -33,13 +33,15 @@ class LanInput extends ChangeNotifier implements MouseOutput {
     Duration(milliseconds: 1500),
     Duration(seconds: 3),
   ];
-  static const _motionWindow = 4;
+  // Allow a 125 Hz stream to keep moving through a 40 ms acknowledgment RTT.
+  static const _motionWindow = 8;
   static const _inputLimit = 32;
 
   final Uri origin;
   final _http = http.Client();
   final _clock = Stopwatch()..start();
   final _pendingInput = Queue<({Duration sent, Completer<bool>? result})>();
+  final _queuedGamepad = Queue<GamepadSnapshot>();
   WebSocketChannel? _socket;
   StreamSubscription<dynamic>? _subscription;
   Timer? _heartbeat;
@@ -52,7 +54,6 @@ class LanInput extends ChangeNotifier implements MouseOutput {
   double _dx = 0;
   double _dy = 0;
   double _wheel = 0;
-  List<int>? _queuedGamepad;
   LanStatus status = LanStatus.disconnected;
   String? error;
   bool supportsGamepad = false;
@@ -181,7 +182,7 @@ class LanInput extends ChangeNotifier implements MouseOutput {
           _pendingInput.removeFirst().result?.complete(!unavailable);
           if (unavailable) {
             supportsGamepad = false;
-            _queuedGamepad = null;
+            _queuedGamepad.clear();
             notifyListeners();
           }
           _scheduleMotion();
@@ -248,13 +249,21 @@ class LanInput extends ChangeNotifier implements MouseOutput {
     }
   }
 
-  void _flushMotion() {
+  void _flushMotion({bool beforeButtons = false}) {
     _motionTimer?.cancel();
     _motionTimer = null;
     final since = _motionSince;
-    if (since == null || _pendingInput.length >= _motionWindow) return;
+    if (since == null ||
+        (!beforeButtons && _pendingInput.length >= _motionWindow)) {
+      return;
+    }
     if (_clock.elapsed - since <= _maxMotionAge &&
         (_dx != 0 || _dy != 0 || _wheel != 0)) {
+      // Reserve space for both the final motion report and the button state.
+      if (beforeButtons && _pendingInput.length >= _inputLimit - 1) {
+        _recover(_generation);
+        return;
+      }
       _lastMotionSent = _clock.elapsed;
       _input({
         'type': 'move',
@@ -270,9 +279,8 @@ class LanInput extends ChangeNotifier implements MouseOutput {
   void buttons(int mask) {
     if (status != LanStatus.ready) return;
     // Buffered movement belongs to the previous button state.
-    _flushMotion();
-    _clearMotion();
-    _input({'type': 'buttons', 'mask': mask});
+    _flushMotion(beforeButtons: true);
+    if (status == LanStatus.ready) _input({'type': 'buttons', 'mask': mask});
   }
 
   @override
@@ -289,33 +297,44 @@ class LanInput extends ChangeNotifier implements MouseOutput {
 
   void gamepad(GamepadSnapshot snapshot) {
     if (status != LanStatus.ready || !supportsGamepad) return;
-    int stick(double v) => (v.clamp(-1, 1) * 32767).round();
-    int trigger(double v) => (v.clamp(0, 1) * 255).round();
-    _queuedGamepad = [
-      snapshot.buttons,
-      snapshot.hat,
-      stick(snapshot.leftX),
-      stick(snapshot.leftY),
-      stick(snapshot.rightX),
-      stick(snapshot.rightY),
-      trigger(snapshot.leftTrigger),
-      trigger(snapshot.rightTrigger),
-    ];
+    if (_queuedGamepad.isNotEmpty) {
+      final last = _queuedGamepad.last;
+      if (last.buttons == snapshot.buttons && last.hat == snapshot.hat) {
+        _queuedGamepad.removeLast();
+      } else if (_queuedGamepad.length >= _inputLimit) {
+        _recover(_generation);
+        return;
+      }
+    }
+    _queuedGamepad.addLast(snapshot);
     _flushGamepad();
   }
 
   void stopGamepad() {
-    _queuedGamepad = null;
+    _queuedGamepad.clear();
     if (status == LanStatus.ready && supportsGamepad) {
       _input({'type': 'gamepad-stop'});
     }
   }
 
   void _flushGamepad() {
-    final report = _queuedGamepad;
-    if (report == null || _pendingInput.length >= _motionWindow) return;
-    _queuedGamepad = null;
-    _input({'type': 'gamepad', 'gamepad': report});
+    if (_queuedGamepad.isEmpty || _pendingInput.length >= _motionWindow) return;
+    final snapshot = _queuedGamepad.removeFirst();
+    int stick(double v) => (v.clamp(-1, 1) * 32767).round();
+    int trigger(double v) => (v.clamp(0, 1) * 255).round();
+    _input({
+      'type': 'gamepad',
+      'gamepad': [
+        snapshot.buttons,
+        snapshot.hat,
+        stick(snapshot.leftX),
+        stick(snapshot.leftY),
+        stick(snapshot.rightX),
+        stick(snapshot.rightY),
+        trigger(snapshot.leftTrigger),
+        trigger(snapshot.rightTrigger),
+      ],
+    });
   }
 
   Future<bool> _confirmed(Map<String, Object> message) {
@@ -361,7 +380,7 @@ class LanInput extends ChangeNotifier implements MouseOutput {
     _heartbeat?.cancel();
     _heartbeat = null;
     _lastMotionSent = null;
-    _queuedGamepad = null;
+    _queuedGamepad.clear();
     _clearMotion();
     final subscription = _subscription;
     _subscription = null;

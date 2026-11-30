@@ -702,11 +702,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  Widget _buildClickButtons({required bool compact}) => ClickButtons.forMouse(
-    mouse: _mouse,
-    onChanged: () => setState(() {}),
+  Widget _buildClickButtons({required bool compact}) => ClickButtons(
     compact: compact,
     immediate: _lan != null,
+    leftActive: _mouse.isHeld(MouseInput.left),
+    rightActive: _mouse.isHeld(MouseInput.right),
+    onButtonChanged: (button, pressed) =>
+        setState(() => _mouse.hold(button, pressed)),
   );
 
   void _lanConnectionChanged() {
@@ -1841,18 +1843,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   Widget _buildPortraitLayout(
     CouchMouseSettings settings,
-    String? hostAddress, {
-    bool compact = false,
-  }) {
+    String? hostAddress,
+  ) {
+    const sidePadding = 16.0;
     final mouseEnabled = _lan == null || hostAddress != null;
     return Stack(
       children: [
         Column(
           children: [
-            _connectionDashboard(compact: compact),
+            _connectionDashboard(compact: false),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0),
+                padding: const EdgeInsets.symmetric(horizontal: sidePadding),
                 child: IgnorePointer(
                   ignoring: !mouseEnabled,
                   child: LayoutBuilder(
@@ -1912,32 +1914,36 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     }
                   }
                 },
-                onHorizontalDragStart: (details) {
-                  _horizontalSwipeDragDistance = 0.0;
-                },
-                onHorizontalDragUpdate: (details) {
-                  if (details.primaryDelta != null) {
-                    _horizontalSwipeDragDistance += details.primaryDelta!;
-                    if (_horizontalSwipeDragDistance > 30.0) {
-                      _scaffoldKey.currentState?.openDrawer();
-                      _horizontalSwipeDragDistance = 0.0;
-                    }
-                  }
-                },
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(
-                    16,
-                    compact ? 8 : 16,
-                    16,
-                    compact ? 8 : 16,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: sidePadding,
+                    vertical: 16,
                   ),
                   child: IgnorePointer(
                     ignoring: !mouseEnabled,
-                    child: _buildClickButtons(compact: compact),
+                    child: _buildClickButtons(compact: false),
                   ),
                 ),
               ),
           ],
+        ),
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: sidePadding,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            excludeFromSemantics: true,
+            onHorizontalDragStart: (_) => _horizontalSwipeDragDistance = 0,
+            onHorizontalDragUpdate: (details) {
+              _horizontalSwipeDragDistance += details.primaryDelta!;
+              if (_horizontalSwipeDragDistance > 30) {
+                _scaffoldKey.currentState?.openDrawer();
+                _horizontalSwipeDragDistance = 0;
+              }
+            },
+          ),
         ),
         if (!_typingBox)
           Positioned(left: 0, top: 0, child: _buildHiddenTextField()),
@@ -2283,6 +2289,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 const SizedBox(width: 8),
               ],
             ),
+      drawerEnableOpenDragGesture:
+          orientation != Orientation.portrait || gamepadMode,
       drawer: showFullKeyboard
           ? null
           : ControlDrawer(
@@ -2329,11 +2337,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                   child: showFullKeyboard
                       ? _buildForcedLandscapeKeyboardLayout()
                       : (orientation == Orientation.portrait
-                            ? _buildPortraitLayout(
-                                settings,
-                                hostAddress,
-                                compact: orientation == Orientation.landscape,
-                              )
+                            ? _buildPortraitLayout(settings, hostAddress)
                             : _buildSplitLandscapeLayout(
                                 settings,
                                 hostAddress,

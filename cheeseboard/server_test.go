@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -28,6 +29,20 @@ func (m testMouse) button(mask int, down bool) error {
 }
 
 func (testMouse) available() bool { return true }
+
+type blockingReleaseMouse struct {
+	desktopMouse
+	releasing chan struct{}
+	resume    chan struct{}
+}
+
+func (m blockingReleaseMouse) button(mask int, down bool) error {
+	if !down {
+		close(m.releasing)
+		<-m.resume
+	}
+	return m.desktopMouse.button(mask, down)
+}
 
 func waitEvent(t *testing.T, mouse testMouse, want string) {
 	t.Helper()
@@ -266,6 +281,47 @@ func TestLeaseReleasesHeldButton(t *testing.T) {
 	defer conn.CloseNow()
 	sendInput(t, conn, `{"type":"buttons","mask":1}`)
 	waitEvent(t, mouse, "button 1 true")
+	waitEvent(t, mouse, "button 1 false")
+}
+
+func TestClosingBoardWaitsForHeldButtonRelease(t *testing.T) {
+	releasing := make(chan struct{})
+	resume := make(chan struct{})
+	b, client, mouse := testBoard(t, false, func(b *board) {
+		b.mouse = blockingReleaseMouse{desktopMouse: b.mouse, releasing: releasing, resume: resume}
+	})
+	allowRelease := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(allowRelease)
+	pairBrowser(t, b, client)
+	conn, _, err := dialBrowser(b, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.CloseNow()
+	sendInput(t, conn, `{"type":"buttons","mask":1}`)
+	waitEvent(t, mouse, "button 1 true")
+
+	closed := make(chan struct{})
+	go func() {
+		b.resetPairing(true)
+		close(closed)
+	}()
+	select {
+	case <-releasing:
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not start releasing inputs")
+	}
+	select {
+	case <-closed:
+		t.Fatal("shutdown returned before the held button was released")
+	case <-time.After(25 * time.Millisecond):
+	}
+	allowRelease()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		t.Fatal("shutdown did not finish after the held button was released")
+	}
 	waitEvent(t, mouse, "button 1 false")
 }
 

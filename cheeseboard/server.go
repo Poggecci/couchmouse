@@ -41,6 +41,7 @@ type pairingRequest struct {
 
 type controller struct {
 	stop context.CancelFunc
+	done chan struct{}
 	peer string
 }
 
@@ -131,11 +132,16 @@ func (b *board) revokeController() {
 
 func (b *board) resetPairing(closeBoard bool) {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	b.closed = b.closed || closeBoard
 	b.code = ""
 	b.rejectPending()
 	b.revokeController()
+	active := b.active
+	b.mu.Unlock()
+	if closeBoard && active != nil {
+		// The hijacked WebSocket owns input cleanup outside http.Server.Close.
+		<-active.done
+	}
 }
 
 func (b *board) status() (code, waiting, connected string, paired bool) {
@@ -293,7 +299,8 @@ func (b *board) input(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	b.active = &controller{stop: stop, peer: peer}
+	active := &controller{stop: stop, done: make(chan struct{}), peer: peer}
+	b.active = active
 	b.mu.Unlock()
 	inputs := inputSession{mouse: b.mouse, keyboard: b.keyboard, newGamepad: b.newGamepad}
 	defer func() {
@@ -301,6 +308,7 @@ func (b *board) input(w http.ResponseWriter, r *http.Request) {
 		inputs.release()
 		b.mu.Lock()
 		b.active = nil
+		close(active.done)
 		b.mu.Unlock()
 	}()
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{Subprotocols: []string{protocol}})
