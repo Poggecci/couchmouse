@@ -35,6 +35,7 @@ migrate_working_dir/
 /cheeseboard/web/*
 !/cheeseboard/web/.gitkeep
 /cheeseboard/*.syso
+/tools/safari/node_modules/
 
 # Symbolication related
 app.*.symbols

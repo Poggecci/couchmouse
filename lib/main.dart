@@ -16,9 +16,6 @@ import 'gamepad_state.dart';
 import 'keyboard_layouts.dart';
 import 'lan_input.dart';
 import 'mouse_input.dart';
-import 'pages_launcher.dart';
-import 'pages_navigation.dart'
-    if (dart.library.js_interop) 'pages_navigation.web.dart';
 import 'widgets/trackpad.dart';
 import 'widgets/scroll_wheel.dart';
 import 'widgets/click_buttons.dart';
@@ -31,11 +28,9 @@ import 'widgets/gamepad_view.dart';
 import 'widgets/typing_box.dart';
 import 'widgets/lan_connection_sheet.dart';
 
-const _pagesPreview = bool.fromEnvironment('COUCHMOUSE_PAGES_PREVIEW');
-
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final pairingCode = kIsWeb && !_pagesPreview ? takePairingCode() : null;
+  final pairingCode = kIsWeb ? takePairingCode() : null;
   if (kIsWeb) {
     LicenseRegistry.addLicense(() async* {
       final license = await rootBundle.loadString(
@@ -116,9 +111,7 @@ class CouchMouseApp extends ConsumerWidget {
         value: Theme.of(context).appBarTheme.systemOverlayStyle!,
         child: child!,
       ),
-      home: kIsWeb && _pagesPreview
-          ? const PagesLauncher()
-          : HomeScreen(initialPairingCode: initialPairingCode),
+      home: HomeScreen(initialPairingCode: initialPairingCode),
     );
   }
 }
@@ -136,6 +129,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
   static const _channel = MethodChannel('com.example.couchmouse/hid');
   late final _lan = kIsWeb ? LanInput(Uri.base) : null;
+  late final _iosKeyboard = kIsWeb && browserUsesIOSKeyboard;
+  String get _keyboardSentinel => _iosKeyboard ? '\u2060' : ' ';
   late final _mouse = MouseInput(_lan ?? AndroidMouseOutput());
   bool _resumeLan = false;
   bool _wasLanReady = false;
@@ -189,7 +184,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       if (!mounted) return;
       setState(() {
         _builtInKeyboardActive = _builtInKeyboardFocusNode.hasFocus;
-        if (!_builtInKeyboardFocusNode.hasFocus) {
+        if (!_iosKeyboard && !_builtInKeyboardFocusNode.hasFocus) {
           final orientation =
               MediaQuery.maybeOrientationOf(context) ?? Orientation.portrait;
           if (orientation == Orientation.portrait) {
@@ -198,7 +193,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         }
       });
     });
-    _builtInKeyboardController = TextEditingController(text: " ");
+    _builtInKeyboardController = TextEditingController.fromValue(
+      TextEditingValue(
+        text: _keyboardSentinel,
+        selection: const TextSelection.collapsed(offset: 1),
+      ),
+    );
+    if (_iosKeyboard) {
+      _builtInKeyboardController.addListener(_handleLiveKeyboardChange);
+    }
     if (_lan case final lan?) {
       _permissionsGranted = true;
       lan.addListener(_lanConnectionChanged);
@@ -738,7 +741,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       connected: status == LanStatus.ready,
       title: switch (status) {
         LanStatus.pairing => 'Pair with Cheese Board',
-        LanStatus.awaitingApproval => 'Approve on your computer',
+        LanStatus.awaitingApproval =>
+          compact ? 'Match ${lan.pairingPhrase}' : lan.pairingPhrase,
         LanStatus.ready => 'Connected',
         LanStatus.disconnected =>
           lan.error == null
@@ -751,7 +755,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           lan.error ??
           switch (status) {
             LanStatus.pairing => 'Scan the QR code in Cheese Board',
-            LanStatus.awaitingApproval => 'Select Approve in Cheese Board',
+            LanStatus.awaitingApproval =>
+              'Match this phrase in Cheese Board on your computer',
             LanStatus.ready => 'Cheese Board · ${lan.origin.authority}',
             LanStatus.disconnected => 'Tap to connect',
             LanStatus.connecting ||
@@ -1033,53 +1038,82 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     return KeyEventResult.handled;
   }
 
-  Widget _buildHiddenTextField() {
-    return SizedBox(
-      width: 1,
-      height: 1,
-      child: Opacity(
-        opacity: 0.0,
-        child: TextField(
-          controller: _builtInKeyboardController,
-          focusNode: _builtInKeyboardFocusNode,
-          autocorrect: false,
-          enableSuggestions: false,
-          keyboardType: TextInputType.visiblePassword,
-          textInputAction: TextInputAction.send,
-          onChanged: (val) {
-            if (val.length > 1) {
-              String typed = val.substring(1);
-              for (int i = 0; i < typed.length; i++) {
-                String char = typed[i];
-                if (KeyboardLayouts.charToScancode.containsKey(char)) {
-                  _queueKeyStroke(
-                    KeyboardLayouts.charToScancode[char]!,
-                    shift: false,
-                  );
-                } else if (KeyboardLayouts.shiftCharToScancode.containsKey(
-                  char,
-                )) {
-                  _queueKeyStroke(
-                    KeyboardLayouts.shiftCharToScancode[char]!,
-                    shift: true,
-                  );
-                }
-              }
-            } else if (val.isEmpty) {
-              _queueKeyStroke(0x2A);
+  void _handleLiveKeyboardChange() {
+    final value = _builtInKeyboardController.value;
+    if (value.isComposingRangeValid && !value.composing.isCollapsed) return;
+    final text = value.text;
+    if (text == _keyboardSentinel) return;
+    if (text.isEmpty) {
+      _queueKeyStroke(0x2A);
+    } else {
+      final typed = _iosKeyboard || text.startsWith(_keyboardSentinel)
+          ? text.replaceFirst(_keyboardSentinel, '')
+          : text;
+      for (final rune in typed.runes) {
+        final char = String.fromCharCode(rune);
+        final unshifted = KeyboardLayouts.charToScancode[char];
+        final shifted = KeyboardLayouts.shiftCharToScancode[char];
+        if (unshifted != null) {
+          _queueKeyStroke(unshifted);
+        } else if (shifted != null) {
+          _queueKeyStroke(shifted, shift: true);
+        } else if (_iosKeyboard && rune > 159) {
+          _enqueueKeyboardOperation(() async {
+            if (_activeScancodes.isEmpty && _modifiersBitmask == 0) {
+              await _lan!.text(char);
             }
-            _builtInKeyboardController.text = " ";
-            _builtInKeyboardController.selection =
-                const TextSelection.collapsed(offset: 1);
-          },
-          onSubmitted: (_) {
-            _queueKeyStroke(0x28);
-            _builtInKeyboardFocusNode.requestFocus();
-          },
-        ),
-      ),
+          });
+        }
+      }
+    }
+    _builtInKeyboardController.value = TextEditingValue(
+      text: _keyboardSentinel,
+      selection: const TextSelection.collapsed(offset: 1),
     );
   }
+
+  Widget _buildLiveTextField({required bool visible}) {
+    final field = TextField(
+      controller: _builtInKeyboardController,
+      focusNode: _builtInKeyboardFocusNode,
+      autocorrect: false,
+      enableSuggestions: false,
+      keyboardType: visible
+          ? TextInputType.text
+          : TextInputType.visiblePassword,
+      textInputAction: TextInputAction.send,
+      decoration: visible
+          ? const InputDecoration(
+              labelText: 'Type to send keys',
+              floatingLabelBehavior: FloatingLabelBehavior.always,
+              border: OutlineInputBorder(),
+              isDense: true,
+            )
+          : null,
+      onChanged: visible ? null : (_) => _handleLiveKeyboardChange(),
+      onEditingComplete: visible ? () {} : null,
+      onSubmitted: (_) {
+        _queueKeyStroke(0x28);
+        _builtInKeyboardFocusNode.requestFocus();
+      },
+    );
+    return visible
+        ? Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: field,
+          )
+        : SizedBox(
+            width: 1,
+            height: 1,
+            child: Opacity(opacity: 0, child: field),
+          );
+  }
+
+  Widget _buildTypingBox() => TypingBox(
+    controller: _typingBoxController,
+    focusNode: _builtInKeyboardFocusNode,
+    onSend: _sendTypingBox,
+  );
 
   Widget _buildUnsupportedView() {
     return Center(
@@ -1719,13 +1753,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   Widget _buildAccessoryKey(String label, int scancode) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4.0),
+      padding: EdgeInsets.symmetric(horizontal: _iosKeyboard ? 3 : 4),
       child: GestureDetector(
         onTap: () async {
           await _queueKeyStroke(scancode);
         },
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: EdgeInsets.symmetric(horizontal: _iosKeyboard ? 10 : 12),
           decoration: BoxDecoration(
             color: context.palette.surface,
             borderRadius: BorderRadius.circular(8),
@@ -1750,12 +1784,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   Widget _buildAccessoryModifier(String label, int mask, Color glowColor) {
     bool isActive = (_modifiersBitmask & mask) != 0;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4.0),
+      padding: EdgeInsets.symmetric(horizontal: _iosKeyboard ? 3 : 4),
       child: GestureDetector(
         onTap: () => _enqueueKeyboardOperation(() => _toggleModifier(mask)),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 100),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: EdgeInsets.symmetric(horizontal: _iosKeyboard ? 10 : 12),
           decoration: BoxDecoration(
             color: isActive ? context.palette.ink : context.palette.surface,
             borderRadius: BorderRadius.circular(8),
@@ -1788,7 +1822,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     Color? borderColor,
   }) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4.0),
+      padding: EdgeInsets.symmetric(horizontal: _iosKeyboard ? 3 : 4),
       child: GestureDetector(
         onTap: onTap,
         child: Container(
@@ -1812,7 +1846,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       width: 1.5,
       height: 24,
       color: context.palette.ink.withValues(alpha: 0.08),
-      margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      margin: EdgeInsets.symmetric(
+        horizontal: _iosKeyboard ? 4 : 6,
+        vertical: 8,
+      ),
     );
   }
 
@@ -1847,6 +1884,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   ) {
     const sidePadding = 16.0;
     final mouseEnabled = _lan == null || hostAddress != null;
+    final showKeyboard = _iosKeyboard
+        ? _keyboardMode
+        : _builtInKeyboardActive || (_typingBox && _keyboardMode);
     return Stack(
       children: [
         Column(
@@ -1886,15 +1926,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 ),
               ),
             ),
-            if (_builtInKeyboardActive || (_typingBox && _keyboardMode)) ...[
-              const SizedBox(height: 16),
+            if (showKeyboard) ...[
+              if (_iosKeyboard)
+                _typingBox
+                    ? _buildTypingBox()
+                    : _buildLiveTextField(visible: true)
+              else
+                const SizedBox(height: 16),
               _buildKeyboardAccessoryBar(),
-              if (_typingBox)
-                TypingBox(
-                  controller: _typingBoxController,
-                  focusNode: _builtInKeyboardFocusNode,
-                  onSend: _sendTypingBox,
-                ),
+              if (!_iosKeyboard && _typingBox) _buildTypingBox(),
             ] else
               GestureDetector(
                 behavior: HitTestBehavior.translucent,
@@ -1945,8 +1985,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             },
           ),
         ),
-        if (!_typingBox)
-          Positioned(left: 0, top: 0, child: _buildHiddenTextField()),
+        if (!_iosKeyboard && !_typingBox)
+          Positioned(
+            left: 0,
+            top: 0,
+            child: _buildLiveTextField(visible: false),
+          ),
       ],
     );
   }
@@ -2187,7 +2231,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final orientation = MediaQuery.of(context).orientation;
     final viewInsetsBottom = MediaQuery.of(context).viewInsets.bottom;
 
-    if (orientation == Orientation.portrait) {
+    // iOS Safari can report transient zero insets while animating its toolbar.
+    // A direct tap on the visible text field also keeps focus within the browser
+    // gesture that opens the software keyboard.
+    if (!_iosKeyboard && orientation == Orientation.portrait) {
       if (_keyboardMode) {
         if (viewInsetsBottom > 0) {
           _keyboardDidOpen = true;
@@ -2208,7 +2255,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _builtInKeyboardFocusNode.unfocus();
       });
-    } else if (orientation == Orientation.portrait &&
+    } else if (!_iosKeyboard &&
+        orientation == Orientation.portrait &&
         _keyboardMode &&
         !_builtInKeyboardFocusNode.hasFocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2269,7 +2317,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 else if (orientation == Orientation.portrait)
                   IconButton(
                     icon: Icon(
-                      _builtInKeyboardActive
+                      (_iosKeyboard ? _keyboardMode : _builtInKeyboardActive)
                           ? CupertinoIcons.keyboard_chevron_compact_down
                           : CupertinoIcons.keyboard,
                       color: context.palette.ink,

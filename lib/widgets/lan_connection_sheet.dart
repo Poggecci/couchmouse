@@ -66,7 +66,7 @@ class _LanConnectionSheetState extends State<LanConnectionSheet> {
                     LanStatus.pairing =>
                       'Scan the QR code in Cheese Board, or enter the code shown on your computer.',
                     LanStatus.awaitingApproval =>
-                      'Select Approve in Cheese Board to start using the trackpad.',
+                      'Compare this phrase with Cheese Board on your computer. Select Approve there only if both phrases match.',
                     LanStatus.ready =>
                       'Connected to ${connection.origin.authority}',
                     LanStatus.disconnected =>
@@ -76,6 +76,13 @@ class _LanConnectionSheetState extends State<LanConnectionSheet> {
                       'The connection was interrupted. CouchMouse is reconnecting…',
                   },
               children: [
+                if (connection.pairingPhrase case final phrase?) ...[
+                  const SizedBox(height: 16),
+                  Text(
+                    phrase,
+                    style: Theme.of(context).textTheme.headlineSmall,
+                  ),
+                ],
                 if (status == LanStatus.pairing) ...[
                   const SizedBox(height: 20),
                   TextField(

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -56,21 +57,17 @@ func waitEvent(t *testing.T, mouse testMouse, want string) {
 	}
 }
 
-func testBoard(t *testing.T, secure bool, configure ...func(*board)) (*board, *http.Client, testMouse) {
+func testBoard(t *testing.T, configure ...func(*board)) (*board, *http.Client, testMouse) {
 	t.Helper()
 	server := httptest.NewUnstartedServer(nil)
 	mouse := testMouse{events: make(chan string, 32)}
-	board := newBoard(server.Listener.Addr().String(), secure, mouse,
+	board := newBoard(server.Listener.Addr().String(), mouse,
 		fstest.MapFS{"index.html": {Data: []byte("CouchMouse Web")}})
 	for _, setup := range configure {
 		setup(board)
 	}
 	server.Config.Handler = board
-	if secure {
-		server.StartTLS()
-	} else {
-		server.Start()
-	}
+	server.Start()
 	t.Cleanup(func() { board.resetPairing(true); server.Close() })
 	client := server.Client()
 	client.Timeout = 3 * time.Second
@@ -79,7 +76,12 @@ func testBoard(t *testing.T, secure bool, configure ...func(*board)) (*board, *h
 }
 
 func postCode(client *http.Client, origin, source, code string) (*http.Response, error) {
-	request, err := http.NewRequest(http.MethodPost, origin+"/pair", strings.NewReader(`{"code":`+fmt.Sprintf("%q", code)+`}`))
+	return postPairing(client, origin, source, code, "amber maple river")
+}
+
+func postPairing(client *http.Client, origin, source, code, phrase string) (*http.Response, error) {
+	body := fmt.Sprintf(`{"code":%q,"phrase":%q}`, code, phrase)
+	request, err := http.NewRequest(http.MethodPost, origin+"/pair", strings.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -87,16 +89,17 @@ func postCode(client *http.Client, origin, source, code string) (*http.Response,
 	return client.Do(request)
 }
 
-func waitPending(t *testing.T, b *board) {
+func waitPending(t *testing.T, b *board) *pairingRequest {
 	t.Helper()
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		if _, waiting, _, _ := b.status(); waiting != "" {
-			return
+		if _, waiting, _, _ := b.status(); waiting != nil {
+			return waiting
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
 	t.Fatal("pairing request did not arrive")
+	return nil
 }
 
 func pairBrowser(t *testing.T, b *board, client *http.Client) {
@@ -112,14 +115,14 @@ func pairBrowser(t *testing.T, b *board, client *http.Client) {
 			response.Body.Close()
 			cookies := response.Cookies()
 			if response.StatusCode != http.StatusNoContent || len(cookies) != 1 ||
-				!cookies[0].HttpOnly || cookies[0].Secure != b.secure ||
+				!cookies[0].HttpOnly || cookies[0].Secure ||
 				cookies[0].SameSite != http.SameSiteStrictMode {
 				err = fmt.Errorf("unexpected pairing response: %s", response.Status)
 			}
 		}
 		result <- err
 	}()
-	waitPending(t, b)
+	pending := waitPending(t, b)
 	if response, err := client.Get(b.origin + "/session"); err != nil {
 		t.Fatal(err)
 	} else {
@@ -128,7 +131,9 @@ func pairBrowser(t *testing.T, b *board, client *http.Client) {
 			t.Fatalf("browser authorized before local approval: %s", response.Status)
 		}
 	}
-	b.approve()
+	if !b.decidePairing(pending, true) {
+		t.Fatal("could not approve the pending request")
+	}
 	if err := <-result; err != nil {
 		t.Fatal(err)
 	}
@@ -139,9 +144,6 @@ func dialBrowser(b *board, client *http.Client) (*websocket.Conn, *http.Response
 	defer cancel()
 	endpoint, _ := url.Parse(b.origin + "/input")
 	endpoint.Scheme = "ws"
-	if b.secure {
-		endpoint.Scheme = "wss"
-	}
 	return websocket.Dial(ctx, endpoint.String(), &websocket.DialOptions{
 		HTTPClient: client, Subprotocols: []string{protocol},
 		HTTPHeader: http.Header{"Origin": {b.origin}},
@@ -161,8 +163,8 @@ func sendInput(t *testing.T, c *websocket.Conn, message string) {
 	}
 }
 
-func TestSecureSessionMotionButtonsAndReleaseOnRevocation(t *testing.T) {
-	b, client, mouse := testBoard(t, true)
+func TestPairedSessionMotionButtonsAndReleaseOnRevocation(t *testing.T) {
+	b, client, mouse := testBoard(t)
 	if conn, response, err := dialBrowser(b, client); err == nil || response == nil || response.StatusCode != 401 {
 		if conn != nil {
 			conn.CloseNow()
@@ -203,13 +205,13 @@ func TestSecureSessionMotionButtonsAndReleaseOnRevocation(t *testing.T) {
 }
 
 func TestQRLoadsAppAndRequiresOneTimeDesktopApproval(t *testing.T) {
-	b, client, _ := testBoard(t, false)
+	b, client, _ := testBoard(t)
 	if err := b.beginPairing(); err != nil {
 		t.Fatal(err)
 	}
 	code, _, _, _ := b.status()
 	link, err := url.Parse(b.pairingURL(code))
-	if err != nil || link.Query().Get("pair") != code {
+	if err != nil || link.Scheme != "http" || link.Host != b.address || link.Query().Get("pair") != code {
 		t.Fatalf("QR does not carry the current pairing code: %v", err)
 	}
 	response, err := client.Get(link.String())
@@ -220,6 +222,14 @@ func TestQRLoadsAppAndRequiresOneTimeDesktopApproval(t *testing.T) {
 	if response.StatusCode != 200 || response.Header.Get("Cache-Control") != "no-store" ||
 		response.Header.Get("Referrer-Policy") != "no-referrer" || len(response.Cookies()) != 0 {
 		t.Fatalf("unexpected QR landing response: %s", response.Status)
+	}
+	response, err = postPairing(client, b.origin, b.origin, code, "missing words")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid confirmation phrase: %s", response.Status)
 	}
 
 	result := make(chan int, 1)
@@ -232,13 +242,15 @@ func TestQRLoadsAppAndRequiresOneTimeDesktopApproval(t *testing.T) {
 		reply.Body.Close()
 		result <- reply.StatusCode
 	}()
-	waitPending(t, b)
+	pending := waitPending(t, b)
 	select {
 	case status := <-result:
 		t.Fatalf("pairing returned %d before approval", status)
 	default:
 	}
-	b.approve()
+	if !b.decidePairing(pending, true) {
+		t.Fatal("could not approve the pending request")
+	}
 	if status := <-result; status != 204 {
 		t.Fatalf("pairing after approval = %d", status)
 	}
@@ -252,8 +264,93 @@ func TestQRLoadsAppAndRequiresOneTimeDesktopApproval(t *testing.T) {
 	}
 }
 
+func TestReceiverListensOnSpecificLocalIPv4Address(t *testing.T) {
+	loopback := netip.MustParseAddr("127.0.0.1")
+	listener, err := listenReceiver(loopback, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	address, err := netip.ParseAddrPort(listener.Addr().String())
+	if err != nil || address.Addr() != loopback {
+		t.Fatalf("listener address = %s, want loopback IPv4", listener.Addr())
+	}
+	for _, host := range []string{"0.0.0.0", "203.0.113.1", "::1"} {
+		if listener, err := listenReceiver(netip.MustParseAddr(host), 0); err == nil {
+			listener.Close()
+			t.Errorf("unexpected listener on %s", host)
+		} else if err.Error() != "choose a loopback or private LAN IPv4 address" {
+			t.Errorf("address %s reached the TCP bind: %v", host, err)
+		}
+	}
+}
+
+func TestPairingDecisionOnlyAppliesToDisplayedRequest(t *testing.T) {
+	b, client, mouse := testBoard(t)
+	pairBrowser(t, b, client)
+	controller, _, err := dialBrowser(b, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer controller.CloseNow()
+
+	startPairing := func(phrase string) (*pairingRequest, <-chan int) {
+		t.Helper()
+		if err := b.beginPairing(); err != nil {
+			t.Fatal(err)
+		}
+		code, _, _, _ := b.status()
+		result := make(chan int, 1)
+		go func() {
+			response, err := postPairing(client, b.origin, b.origin, code, phrase)
+			if err != nil {
+				result <- 0
+				return
+			}
+			response.Body.Close()
+			result <- response.StatusCode
+		}()
+		pending := waitPending(t, b)
+		if pending.phrase != phrase {
+			t.Fatalf("desktop phrase = %q, want %q", pending.phrase, phrase)
+		}
+		response, err := postPairing(client, b.origin, b.origin, code, "pine apple globe")
+		if err != nil {
+			t.Fatal(err)
+		}
+		response.Body.Close()
+		if response.StatusCode != http.StatusForbidden {
+			t.Fatalf("copied code during approval: %s", response.Status)
+		}
+		return pending, result
+	}
+
+	first, firstResult := startPairing("amber maple river")
+	if !b.decidePairing(first, false) || <-firstResult != http.StatusForbidden {
+		t.Fatal("denial did not reject the request")
+	}
+	response, err := client.Get(b.origin + "/session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusNoContent {
+		t.Fatalf("denial revoked the existing pairing: %s", response.Status)
+	}
+	sendInput(t, controller, `{"type":"move","dx":12,"dy":0,"wheel":0}`)
+	waitEvent(t, mouse, "move 12 0 0")
+
+	second, secondResult := startPairing("quartz willow coast")
+	if b.decidePairing(first, true) {
+		t.Fatal("stale approval was accepted")
+	}
+	if !b.decidePairing(second, true) || <-secondResult != http.StatusNoContent {
+		t.Fatal("could not approve the displayed request")
+	}
+}
+
 func TestPingReturnsPong(t *testing.T) {
-	b, client, _ := testBoard(t, false)
+	b, client, _ := testBoard(t)
 	pairBrowser(t, b, client)
 	conn, _, err := dialBrowser(b, client)
 	if err != nil {
@@ -272,7 +369,7 @@ func TestPingReturnsPong(t *testing.T) {
 }
 
 func TestLeaseReleasesHeldButton(t *testing.T) {
-	b, client, mouse := testBoard(t, false)
+	b, client, mouse := testBoard(t)
 	pairBrowser(t, b, client)
 	conn, _, err := dialBrowser(b, client)
 	if err != nil {
@@ -287,7 +384,7 @@ func TestLeaseReleasesHeldButton(t *testing.T) {
 func TestClosingBoardWaitsForHeldButtonRelease(t *testing.T) {
 	releasing := make(chan struct{})
 	resume := make(chan struct{})
-	b, client, mouse := testBoard(t, false, func(b *board) {
+	b, client, mouse := testBoard(t, func(b *board) {
 		b.mouse = blockingReleaseMouse{desktopMouse: b.mouse, releasing: releasing, resume: resume}
 	})
 	allowRelease := sync.OnceFunc(func() { close(resume) })
@@ -326,7 +423,7 @@ func TestClosingBoardWaitsForHeldButtonRelease(t *testing.T) {
 }
 
 func TestPairingRejectsInvalidOriginAndLocksAfterFiveAttempts(t *testing.T) {
-	b, client, _ := testBoard(t, false)
+	b, client, _ := testBoard(t)
 	if err := b.beginPairing(); err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +489,7 @@ func (p testPad) close() { close(p.closed) }
 func TestLANKeyboardTextAndGamepadSharePairedSession(t *testing.T) {
 	keys := testKeys{events: make(chan string, 16)}
 	pad := testPad{reports: make(chan gamepadReport, 1), closed: make(chan struct{})}
-	b, client, _ := testBoard(t, false, func(b *board) {
+	b, client, _ := testBoard(t, func(b *board) {
 		b.keyboard = keys
 		b.newGamepad = func() (desktopGamepad, error) { return pad, nil }
 	})

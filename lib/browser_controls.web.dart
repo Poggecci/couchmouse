@@ -9,9 +9,31 @@ import 'gamepad_state.dart';
 
 bool get browserSecure => web.window.isSecureContext;
 
+String? takePairingCode() {
+  final address = Uri.base;
+  final parameters = Map.of(address.queryParametersAll);
+  final codes = parameters.remove('pair');
+  if (codes == null) return null;
+  final clean = Uri(
+    path: address.path,
+    queryParameters: parameters.isEmpty ? null : parameters,
+    fragment: address.hasFragment ? address.fragment : null,
+  );
+  web.window.history.replaceState(null, '', clean.toString());
+  return codes.length == 1 && RegExp(r'^\d{8}$').hasMatch(codes.single)
+      ? codes.single
+      : null;
+}
+
+bool get browserUsesIOSKeyboard {
+  final navigator = web.window.navigator;
+  return RegExp(r'iPhone|iPad|iPod').hasMatch(navigator.userAgent) ||
+      (navigator.platform == 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+
 String? get browserGamepadIssue {
   if (!browserSecure) {
-    return 'Open Cheese Board over HTTPS to use a controller.';
+    return 'Gamepad mode is unavailable over LAN HTTP.';
   }
   if (!web.window.navigator.has('getGamepads')) {
     return 'This browser does not expose physical controllers.';
@@ -81,7 +103,7 @@ String? get browserGamepadIssue {
       );
     }
   } catch (_) {
-    // Access can be denied even on HTTPS by the browser or permissions policy.
+    // The browser or permissions policy can deny access to controllers.
   }
   return null;
 }

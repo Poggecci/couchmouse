@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math';
 
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
@@ -36,6 +37,72 @@ class LanInput extends ChangeNotifier implements MouseOutput {
   // Allow a 125 Hz stream to keep moving through a 40 ms acknowledgment RTT.
   static const _motionWindow = 8;
   static const _inputLimit = 32;
+  static const _pairingWords = [
+    'acorn',
+    'amber',
+    'apple',
+    'atlas',
+    'basil',
+    'beach',
+    'birch',
+    'bloom',
+    'cedar',
+    'chess',
+    'cider',
+    'cloud',
+    'coral',
+    'crane',
+    'creek',
+    'daisy',
+    'dawn',
+    'delta',
+    'drift',
+    'dune',
+    'elm',
+    'ember',
+    'fern',
+    'finch',
+    'frost',
+    'globe',
+    'grove',
+    'harbor',
+    'hazel',
+    'honey',
+    'indigo',
+    'iris',
+    'jade',
+    'jasmine',
+    'juniper',
+    'kite',
+    'lake',
+    'lemon',
+    'linen',
+    'lotus',
+    'maple',
+    'meadow',
+    'mint',
+    'moon',
+    'moss',
+    'nectar',
+    'oak',
+    'olive',
+    'orbit',
+    'otter',
+    'pearl',
+    'pine',
+    'plum',
+    'quartz',
+    'reed',
+    'ridge',
+    'river',
+    'robin',
+    'sage',
+    'sail',
+    'spruce',
+    'stone',
+    'tulip',
+    'willow',
+  ];
 
   final Uri origin;
   final _http = http.Client();
@@ -56,6 +123,8 @@ class LanInput extends ChangeNotifier implements MouseOutput {
   double _wheel = 0;
   LanStatus status = LanStatus.disconnected;
   String? error;
+  String? _pairingPhrase;
+  String? get pairingPhrase => _pairingPhrase;
   bool supportsGamepad = false;
 
   void connect({String? pairingCode}) {
@@ -121,13 +190,19 @@ class LanInput extends ChangeNotifier implements MouseOutput {
   }
 
   Future<void> _pair(String code, int generation) async {
-    _update(LanStatus.awaitingApproval);
     try {
+      final random = Random.secure();
+      final phrase = List.generate(
+        3,
+        (_) => _pairingWords[random.nextInt(_pairingWords.length)],
+      ).join(' ');
+      _pairingPhrase = phrase;
+      _update(LanStatus.awaitingApproval);
       final result = await _http
           .post(
             origin.resolve('/pair'),
             headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({'code': code}),
+            body: jsonEncode({'code': code, 'phrase': phrase}),
           )
           .timeout(const Duration(seconds: 35));
       if (generation != _generation) return;
@@ -153,9 +228,7 @@ class LanInput extends ChangeNotifier implements MouseOutput {
   }
 
   Future<void> _openSocket(int generation) async {
-    final endpoint = origin
-        .resolve('/input')
-        .replace(scheme: origin.scheme == 'https' ? 'wss' : 'ws');
+    final endpoint = origin.resolve('/input').replace(scheme: 'ws');
     final socket = WebSocketChannel.connect(endpoint, protocols: [_protocol]);
     _socket = socket;
     await socket.ready.timeout(const Duration(seconds: 3));
@@ -174,13 +247,15 @@ class LanInput extends ChangeNotifier implements MouseOutput {
       (message) {
         if (generation != _generation) return;
         if (message == 'pong' && !firstPong.isCompleted) firstPong.complete();
-        final unavailable = message == 'gamepad-unavailable';
-        if (message == 'ack' || message == 'pong' || unavailable) {
+        final gamepadUnavailable = message == 'gamepad-unavailable';
+        final acknowledged = message == 'ack';
+        final rejected = gamepadUnavailable || message == 'text-unavailable';
+        if (acknowledged || message == 'pong' || rejected) {
           _lastReply = _clock.elapsed;
         }
-        if ((message == 'ack' || unavailable) && _pendingInput.isNotEmpty) {
-          _pendingInput.removeFirst().result?.complete(!unavailable);
-          if (unavailable) {
+        if ((acknowledged || rejected) && _pendingInput.isNotEmpty) {
+          _pendingInput.removeFirst().result?.complete(acknowledged);
+          if (gamepadUnavailable) {
             supportsGamepad = false;
             _queuedGamepad.clear();
             notifyListeners();
@@ -398,6 +473,7 @@ class LanInput extends ChangeNotifier implements MouseOutput {
   void _update(LanStatus next, [String? message]) {
     status = next;
     error = message;
+    if (next != LanStatus.awaitingApproval) _pairingPhrase = null;
     notifyListeners();
   }
 

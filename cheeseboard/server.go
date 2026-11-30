@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"sync"
 	"time"
 
@@ -34,10 +35,15 @@ type desktopMouse interface {
 }
 
 type pairingRequest struct {
-	peer   string
-	hash   [sha256.Size]byte
-	result chan bool
+	peer     string
+	phrase   string
+	deadline time.Time
+	hash     [sha256.Size]byte
+	decided  chan struct{}
+	approved bool
 }
+
+var pairingPhrase = regexp.MustCompile(`^[a-z]{3,8} [a-z]{3,8} [a-z]{3,8}$`)
 
 type controller struct {
 	stop context.CancelFunc
@@ -48,11 +54,11 @@ type controller struct {
 type board struct {
 	address    string
 	origin     string
-	secure     bool
 	mouse      desktopMouse
 	assets     http.Handler
 	keyboard   desktopKeyboard
 	newGamepad func() (desktopGamepad, error)
+	wheelUnits float64
 
 	mu         sync.Mutex
 	closed     bool
@@ -65,14 +71,10 @@ type board struct {
 	active     *controller
 }
 
-func newBoard(address string, secure bool, mouse desktopMouse, assets fs.FS) *board {
-	scheme := "http://"
-	if secure {
-		scheme = "https://"
-	}
+func newBoard(address string, mouse desktopMouse, assets fs.FS) *board {
 	return &board{
-		address: address, origin: scheme + address, secure: secure,
-		mouse: mouse, assets: http.FileServerFS(assets),
+		address: address, origin: "http://" + address,
+		mouse: mouse, assets: http.FileServerFS(assets), wheelUnits: 120,
 	}
 }
 
@@ -97,27 +99,27 @@ func (b *board) pairingURL(code string) string {
 	return b.origin + "/?" + url.Values{"pair": {code}}.Encode()
 }
 
-func (b *board) approve() {
+func (b *board) decidePairing(request *pairingRequest, approve bool) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.pending == nil {
-		return
+	if request == nil || b.pending != request || request.approved || !time.Now().Before(request.deadline) {
+		return false
 	}
-	if b.closed {
+	if approve {
+		request.approved = true
+		close(request.decided)
+	} else {
 		b.rejectPending()
-		return
 	}
-	b.revokeController()
-	b.credential = b.pending.hash
-	b.paired = true
-	b.pending.result <- true
-	b.pending = nil
+	return true
 }
 
 // These helpers run with b.mu held.
 func (b *board) rejectPending() {
 	if b.pending != nil {
-		b.pending.result <- false
+		if !b.pending.approved {
+			close(b.pending.decided)
+		}
 		b.pending = nil
 	}
 }
@@ -144,15 +146,13 @@ func (b *board) resetPairing(closeBoard bool) {
 	}
 }
 
-func (b *board) status() (code, waiting, connected string, paired bool) {
+func (b *board) status() (code string, waiting *pairingRequest, connected string, paired bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if time.Now().Before(b.expires) {
 		code = b.code
 	}
-	if b.pending != nil {
-		waiting = b.pending.peer
-	}
+	waiting = b.pending
 	if b.active != nil {
 		connected = b.active.peer
 	}
@@ -211,9 +211,10 @@ func (b *board) pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
-		Code string `json:"code"`
+		Code   string `json:"code"`
+		Phrase string `json:"phrase"`
 	}
-	if err := decodeJSON(http.MaxBytesReader(w, r.Body, 256), &request); err != nil {
+	if err := decodeJSON(http.MaxBytesReader(w, r.Body, 256), &request); err != nil || !pairingPhrase.MatchString(request.Phrase) {
 		http.Error(w, "Invalid pairing request", http.StatusBadRequest)
 		return
 	}
@@ -225,7 +226,7 @@ func (b *board) pair(w http.ResponseWriter, r *http.Request) {
 	token := base64.RawURLEncoding.EncodeToString(secret[:])
 	peer, _, _ := net.SplitHostPort(r.RemoteAddr)
 	pending := &pairingRequest{
-		peer: peer, hash: sha256.Sum256([]byte(token)), result: make(chan bool, 1),
+		peer: peer, phrase: request.Phrase, hash: sha256.Sum256([]byte(token)), decided: make(chan struct{}),
 	}
 	b.mu.Lock()
 	if b.closed || b.code == "" || time.Now().After(b.expires) || b.attempts >= 5 {
@@ -240,10 +241,11 @@ func (b *board) pair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.code = ""
+	pending.deadline = time.Now().Add(30 * time.Second)
 	b.pending = pending
 	b.mu.Unlock()
 
-	timer := time.NewTimer(30 * time.Second)
+	timer := time.NewTimer(time.Until(pending.deadline))
 	defer timer.Stop()
 	defer func() {
 		b.mu.Lock()
@@ -253,13 +255,22 @@ func (b *board) pair(w http.ResponseWriter, r *http.Request) {
 		b.mu.Unlock()
 	}()
 	select {
-	case approved := <-pending.result:
+	case <-pending.decided:
+		b.mu.Lock()
+		approved := b.pending == pending && pending.approved && r.Context().Err() == nil
+		if approved {
+			b.revokeController()
+			b.credential = pending.hash
+			b.paired = true
+			b.pending = nil
+		}
+		b.mu.Unlock()
 		if !approved {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
 		http.SetCookie(w, &http.Cookie{
-			Name: sessionCookie, Value: token, Path: "/", Secure: b.secure,
+			Name: sessionCookie, Value: token, Path: "/",
 			HttpOnly: true, SameSite: http.SameSiteStrictMode,
 		})
 		w.WriteHeader(http.StatusNoContent)
@@ -302,7 +313,7 @@ func (b *board) input(w http.ResponseWriter, r *http.Request) {
 	active := &controller{stop: stop, done: make(chan struct{}), peer: peer}
 	b.active = active
 	b.mu.Unlock()
-	inputs := inputSession{mouse: b.mouse, keyboard: b.keyboard, newGamepad: b.newGamepad}
+	inputs := inputSession{mouse: b.mouse, keyboard: b.keyboard, newGamepad: b.newGamepad, wheelUnits: b.wheelUnits}
 	defer func() {
 		stop()
 		inputs.release()
@@ -337,6 +348,8 @@ func (b *board) input(w http.ResponseWriter, r *http.Request) {
 		ping, err := inputs.handle(data)
 		if errors.Is(err, errGamepadUnavailable) {
 			reply = "gamepad-unavailable"
+		} else if errors.Is(err, errTextUnavailable) {
+			reply = "text-unavailable"
 		} else if err != nil {
 			return
 		}

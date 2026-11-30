@@ -18,10 +18,13 @@ void main() {
     await board.pairRequested.future.timeout(const Duration(seconds: 3));
     expect(board.codes, ['01234567']);
     expect(output.status, LanStatus.awaitingApproval);
+    expect(output.pairingPhrase, matches(RegExp(r'^[a-z]+ [a-z]+ [a-z]+$')));
+    expect(board.phrase, output.pairingPhrase);
     expect(board.sockets, isEmpty);
 
-    board.approve.complete();
+    board.approve.complete(true);
     await _until(() => output.status == LanStatus.ready);
+    expect(output.pairingPhrase, isNull);
     expect(board.sockets, hasLength(1));
 
     await board.sockets.first.close();
@@ -36,6 +39,28 @@ void main() {
     expect(output.error, contains('Scan the QR code'));
     expect(board.codes, ['01234567']);
   });
+
+  test(
+    'denial clears the confirmation phrase and opens no input socket',
+    () async {
+      final board = await _TestBoard.start();
+      final output = LanInput(board.origin);
+      addTearDown(output.dispose);
+
+      output.connect();
+      await _until(() => output.status == LanStatus.pairing);
+      final pairing = output.pair('01234567');
+      await board.pairRequested.future.timeout(const Duration(seconds: 3));
+      expect(board.phrase, output.pairingPhrase);
+      expect(output.status, LanStatus.awaitingApproval);
+
+      board.approve.complete(false);
+      await pairing;
+      expect(output.status, LanStatus.pairing);
+      expect(output.pairingPhrase, isNull);
+      expect(board.sockets, isEmpty);
+    },
+  );
 
   test(
     'coalesces motion and recovers without replaying stalled input',
@@ -170,11 +195,12 @@ class _TestBoard {
   _TestBoard(this.server);
 
   final HttpServer server;
-  final approve = Completer<void>();
+  final approve = Completer<bool>();
   final pairRequested = Completer<void>();
   final codes = <String>[];
   final sockets = <WebSocket>[];
   final inputs = <List<Map<String, dynamic>>>[];
+  String? phrase;
   bool authorized = false;
   bool supportsGamepad = false;
   bool acknowledgeInput = true;
@@ -199,11 +225,12 @@ class _TestBoard {
         }
       case '/pair':
         final body = await utf8.decoder.bind(request).join();
-        codes.add((jsonDecode(body) as Map<String, dynamic>)['code'] as String);
+        final pairing = jsonDecode(body) as Map<String, dynamic>;
+        codes.add(pairing['code'] as String);
+        phrase = pairing['phrase'] as String;
         if (!pairRequested.isCompleted) pairRequested.complete();
-        await approve.future;
-        authorized = true;
-        request.response.statusCode = 204;
+        authorized = await approve.future;
+        request.response.statusCode = authorized ? 204 : 403;
       case '/input':
         final socket = await WebSocketTransformer.upgrade(
           request,

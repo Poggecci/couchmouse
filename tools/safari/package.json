@@ -1,0 +1,12 @@
+{
+  "name": "couchmouse-safari-tools",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "check": "node run.cjs check",
+    "serve": "node run.cjs serve"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1"
+  }
+}

@@ -1,16 +1,11 @@
 package main
 
 import (
-	"crypto/tls"
-	"embed"
 	"errors"
 	"flag"
-	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"runtime"
-	"strconv"
 	"time"
 
 	"github.com/lxn/walk"
@@ -18,57 +13,27 @@ import (
 	"github.com/skip2/go-qrcode"
 )
 
-//go:embed all:web
-var embedded embed.FS
-
-type launchOptions struct {
-	startLAN  bool
-	allowHTTP bool
-}
-
 func main() {
 	runtime.LockOSThread()
 	port := flag.Int("port", 8787, "TCP port to listen on")
-	certificate := flag.String("cert", "", "PEM TLS certificate and optional chain")
-	key := flag.String("key", "", "PEM TLS private key")
-	hostname := flag.String("hostname", "", "browser hostname covered by the TLS certificate")
-	var options launchOptions
-	flag.BoolVar(&options.startLAN, "start-lan", false, "start listening on the selected LAN adapter at launch")
-	flag.BoolVar(&options.allowHTTP, "allow-http", false, "enable unencrypted HTTP on a trusted test network")
+	startLAN := flag.Bool("start-lan", false, "start listening on the selected LAN adapter at launch")
 	flag.Parse()
-	if err := run(*port, *certificate, *key, *hostname, options); err != nil {
+	if err := run(*port, *startLAN); err != nil {
 		walk.MsgBox(nil, "Cheese Board", err.Error(), walk.MsgBoxIconError)
 	}
 }
 
-func run(port int, certificate, key, hostname string, options launchOptions) error {
-	if port < 1 || port > 65535 {
-		return errors.New("The port must be between 1 and 65535.")
-	}
-	if (certificate == "") != (key == "") || (hostname != "" && certificate == "") {
-		return errors.New("HTTPS needs both -cert and -key. Use -hostname for a name covered by that certificate.")
-	}
-	var config *tls.Config
-	if certificate != "" {
-		identity, err := tls.LoadX509KeyPair(certificate, key)
-		if err != nil {
-			return fmt.Errorf("could not load the HTTPS certificate: %w", err)
-		}
-		config = &tls.Config{Certificates: []tls.Certificate{identity}, MinVersion: tls.VersionTLS12}
-	}
-	assets, err := fs.Sub(embedded, "web")
+func run(port int, startLAN bool) error {
+	assets, err := receiverAssets(port)
 	if err != nil {
 		return err
 	}
-	if _, err := fs.Stat(assets, "index.html"); err != nil {
-		return errors.New("The CouchMouse Web build is missing. Run tools/build_cheeseboard.ps1 from the repository.")
-	}
-	return desktop(port, hostname, config, assets, options)
+	return desktop(port, assets, startLAN)
 }
 
-func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, options launchOptions) error {
+func desktop(port int, assets fs.FS, startLAN bool) error {
 	addresses := networkAddresses()
-	if options.startLAN && addresses[0].ip.IsLoopback() {
+	if startLAN && addresses[0].ip.IsLoopback() {
 		return errors.New("No LAN address is available. Connect this PC to Ethernet or Wi-Fi and reopen Cheese Board.")
 	}
 	labels := make([]string, len(addresses))
@@ -77,8 +42,7 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 	}
 	var window *walk.MainWindow
 	var network *walk.ComboBox
-	var allowHTTP *walk.CheckBox
-	var start, stop, pair, approve, revoke *walk.PushButton
+	var start, stop, pair, approve, deny, revoke *walk.PushButton
 	var address *walk.LineEdit
 	var status, code *walk.Label
 	var qr *walk.ImageView
@@ -87,6 +51,7 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 	var receiver *board
 	var server *http.Server
 	var desktopOnly bool
+	var displayedRequest *pairingRequest
 
 	updateQR := func(value string) error {
 		if qrValue == value {
@@ -119,29 +84,34 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 		listening := receiver != nil
 		start.SetEnabled(!listening)
 		network.SetEnabled(!listening)
-		allowHTTP.SetEnabled(!listening)
 		stop.SetEnabled(listening)
 		pair.SetEnabled(listening)
 		if !listening {
+			displayedRequest = nil
 			address.SetText("")
 			status.SetText("Stopped")
 			code.SetText("")
 			approve.SetEnabled(false)
+			deny.SetEnabled(false)
 			revoke.SetEnabled(false)
 			return
 		}
 		value, waiting, connected, paired := receiver.status()
-		if value == "" && waiting == "" && !paired {
+		if value == "" && waiting == nil && !paired {
 			if err := receiver.beginPairing(); err != nil {
 				status.SetText("Could not generate a pairing code. Select New pairing code to try again.")
 				return
 			}
 			value, waiting, connected, paired = receiver.status()
 		}
-		pair.SetEnabled(waiting == "")
-		approve.SetEnabled(waiting != "")
-		revoke.SetEnabled(paired || waiting != "")
-		if value != "" {
+		displayedRequest = waiting
+		pair.SetEnabled(waiting == nil)
+		approve.SetEnabled(waiting != nil)
+		deny.SetEnabled(waiting != nil)
+		revoke.SetEnabled(paired)
+		if waiting != nil {
+			code.SetText(waiting.phrase)
+		} else if value != "" {
 			code.SetText("Pairing code: " + value)
 		} else {
 			code.SetText("")
@@ -153,8 +123,8 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 			}
 		}
 		switch {
-		case waiting != "":
-			status.SetText("Approve the pairing request from " + waiting)
+		case waiting != nil:
+			status.SetText("Match the phrase on your phone. Request from " + waiting.peer)
 		case connected != "":
 			status.SetText("Connected: " + connected)
 		case paired:
@@ -162,7 +132,7 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 		case desktopOnly:
 			status.SetText("Desktop-only test. Open the address above and enter the pairing code.")
 		default:
-			status.SetText("Scan the QR code with your phone, then approve here.")
+			status.SetText("Scan the QR code with your phone to start pairing.")
 		}
 	}
 	shutDown := func() {
@@ -178,6 +148,12 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 	showError := func(err error) {
 		walk.MsgBox(window, "Cheese Board", err.Error(), walk.MsgBoxIconError)
 	}
+	decide := func(approved bool) {
+		if receiver != nil {
+			receiver.decidePairing(displayedRequest, approved)
+			refresh()
+		}
+	}
 	startServer := func() {
 		index := network.CurrentIndex()
 		if index < 0 {
@@ -185,37 +161,19 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 		}
 		ip := addresses[index].ip
 		loopback := ip.IsLoopback()
-		if tlsConfig == nil && !loopback && !allowHTTP.Checked() {
-			showError(errors.New("Configure HTTPS or enable HTTP for a trusted test network."))
-			return
-		}
-		listenAt := net.JoinHostPort(ip.String(), strconv.Itoa(port))
-		listener, err := net.Listen("tcp4", listenAt)
+		listener, err := listenReceiver(ip, port)
 		if err != nil {
 			showError(err)
 			return
 		}
-		publicHost := ip.String()
-		if hostname != "" {
-			publicHost = hostname
-		}
-		if !(tlsConfig == nil && port == 80 || tlsConfig != nil && port == 443) {
-			publicHost = net.JoinHostPort(publicHost, strconv.Itoa(port))
-		}
-		b := newBoard(publicHost, tlsConfig != nil, windowsMouse{}, assets)
+		b := newBoard(receiverAddress(ip.String(), port), windowsMouse{}, assets)
 		b.keyboard = windowsKeyboard{}
 		if bus, err := openGamepadBus(); err == nil {
 			bus.close()
 			b.newGamepad = newWindowsGamepad
 		}
 		address.SetText(b.origin)
-		if tlsConfig != nil {
-			listener = tls.NewListener(listener, tlsConfig)
-		}
-		s := &http.Server{
-			Handler: b, ReadHeaderTimeout: 3 * time.Second, ReadTimeout: 5 * time.Second,
-			WriteTimeout: 40 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8 << 10,
-		}
+		s := receiverServer(b)
 		receiver, server, desktopOnly = b, s, loopback
 		go func() {
 			if err := s.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -235,7 +193,7 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 		Children: []declarative.Widget{
 			declarative.Label{Text: "Network for your phone"},
 			declarative.ComboBox{AssignTo: &network, Model: labels, CurrentIndex: 0},
-			declarative.CheckBox{AssignTo: &allowHTTP, Text: "Allow unencrypted HTTP on a trusted test network", Visible: tlsConfig == nil, Checked: options.allowHTTP},
+			declarative.Label{Text: "Use a trusted local network. Pairing and input are unencrypted."},
 			declarative.Composite{Layout: declarative.HBox{MarginsZero: true}, Children: []declarative.Widget{
 				declarative.PushButton{AssignTo: &start, Text: "Start", OnClicked: startServer},
 				declarative.PushButton{AssignTo: &stop, Text: "Stop", OnClicked: shutDown},
@@ -243,7 +201,7 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 			declarative.LineEdit{AssignTo: &address, ReadOnly: true},
 			declarative.ImageView{AssignTo: &qr, MinSize: declarative.Size{Width: 156, Height: 156}, Mode: declarative.ImageViewModeCenter},
 			declarative.Label{AssignTo: &status, Text: "Stopped"},
-			declarative.Label{AssignTo: &code, Text: ""},
+			declarative.Label{AssignTo: &code, Text: "", Font: declarative.Font{PointSize: 13, Bold: true}},
 			declarative.Composite{Layout: declarative.HBox{MarginsZero: true}, Children: []declarative.Widget{
 				declarative.PushButton{AssignTo: &pair, Text: "New pairing code", OnClicked: func() {
 					if err := receiver.beginPairing(); err != nil {
@@ -251,7 +209,8 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 					}
 					refresh()
 				}},
-				declarative.PushButton{AssignTo: &approve, Text: "Approve", OnClicked: func() { receiver.approve(); refresh() }},
+				declarative.PushButton{AssignTo: &approve, Text: "Approve", OnClicked: func() { decide(true) }},
+				declarative.PushButton{AssignTo: &deny, Text: "Deny", OnClicked: func() { decide(false) }},
 				declarative.PushButton{AssignTo: &revoke, Text: "Revoke", OnClicked: func() { receiver.resetPairing(false); refresh() }},
 			}},
 		},
@@ -260,7 +219,7 @@ func desktop(port int, hostname string, tlsConfig *tls.Config, assets fs.FS, opt
 		return err
 	}
 	refresh()
-	if options.startLAN {
+	if startLAN {
 		startServer()
 	}
 	done := make(chan struct{})

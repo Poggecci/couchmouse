@@ -169,7 +169,9 @@ In **Settings**, turn on **Advanced Settings** and choose **Export Settings** to
 
 Cheese Board serves CouchMouse directly from your computer. The browser shares the Android app’s trackpad, keyboard layouts, rich typing box, clipboard action, and settings drawer. The settings backup format works in both clients.
 
-For clipboard text, use **Paste** in CouchMouse. When the browser requires a manual paste, paste into the field it opens and select **Send**. Cheese Board sends the text to the focused Windows app, including Unicode characters.
+For clipboard text over the LAN, select **Paste**, paste into the field that opens, and select **Send**. Cheese Board sends the text to the focused Windows app, including Unicode characters.
+
+On iPhone or iPad, tap the CouchMouse keyboard icon, then tap the text field to open the system keyboard. The shortcut row stays open so you can tap the field again after dismissing the keyboard. To use CouchMouse without Safari’s address bar, open the Cheese Board page in Safari, then choose **Share → Add to Home Screen** and enable **Open as Web App** if offered. You may need to pair again when opening from the Home Screen.
 
 Build the Windows x64 executable and its bundled web assets with Flutter and Go installed.
 
@@ -179,26 +181,16 @@ Build the Windows x64 executable and its bundled web assets with Flutter and Go 
 ```
 
 1. Check the selected network and select **Start**. Cheese Board prefers a connected Ethernet or Wi-Fi adapter. A PC on Ethernet and a phone on Wi-Fi can connect when both are on the same LAN. The **Desktop-only test** option (`127.0.0.1`) is for a browser on the PC itself.
-2. Scan the QR code and select **Approve** on the desktop. Cheese Board replaces unused QR codes when they expire. **New pairing code** displays a fresh QR code for another phone. If you open the address manually, tap the connection card and enter the code shown in Cheese Board.
+2. Scan the QR code and compare the confirmation phrase on your phone and computer. Select **Approve** if they match or **Deny** if they differ. **New pairing code** shows a fresh QR code for another phone. If you open the address manually, tap the connection card and enter the pairing code shown in Cheese Board.
 3. CouchMouse retries interrupted connections automatically. If it cannot reconnect, check that both devices are on the same network and Cheese Board is running, then open the connection card and tap **Retry**. Use **Revoke** on the desktop to require a new pairing, or **Stop** to close the listener.
 
-For direct-IP testing over HTTP, explicitly enable the option for a trusted test network. To use HTTPS and WSS, start Cheese Board with `-cert` and `-key` pointing to PEM files. Supply `-hostname` for a certificate name that resolves to the selected Windows LAN address. The phone must trust the issuing CA. Windows Firewall may require allowing Cheese Board on the private network.
+Cheese Board uses HTTP on the local network. Pairing and input are unencrypted, so use a trusted network. If Windows Firewall asks for access, allow Cheese Board on the private network.
 
-For LAN **Gamepad Mode**, connect the physical gamepad to the phone and open Cheese Board over trusted HTTPS. Pair with Cheese Board, enable **Gamepad Mode** under **Advanced Settings**, and press a controller button so the browser can detect it. Games see a virtual Xbox 360 controller when Windows has a compatible ViGEmBus driver. The [final official ViGEmBus release](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0) is archived. Restart Cheese Board after installing the driver.
+Browser **Gamepad Mode** requires a secure context, so it is unavailable on a phone connected over LAN HTTP. On Windows, you can try it from the **Desktop-only test** address with a controller connected to the PC and a compatible ViGEmBus driver. [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0)
 
-### GitHub Pages preview
+### Cheese Board downloads for Windows, Linux, and macOS
 
-Scan Cheese Board’s QR code for one-step pairing. If you need to open the plain LAN address manually, the [CouchMouse Web Preview](https://poggecci.github.io/couchmouse/) can open it for you.
-
-The Pages preview is a launcher. The phone loads the trackpad from the Windows LAN address so the page, pairing requests, and WebSocket share an origin. This supports browsers that block a public HTTPS page from opening a plain WebSocket to a LAN address. GitHub Pages serves the launcher, and the phone sends input directly to Cheese Board.
-
-To publish a branch containing the Web preview, run the workflow from `codex/pwa-preview` and supply the branch to build as its input.
-
-```shell
-gh workflow run publish-pages.yml --repo Poggecci/couchmouse --ref codex/pwa-preview -f branch=codex/pwa-preview
-```
-
-The selected branch replaces the current preview at the same Pages URL. Regular pushes leave the deployed preview in place.
+The **Build Cheese Board** action publishes platform-specific executables with CouchMouse Web bundled. Open a successful run and choose your platform under **Artifacts**. Linux and macOS use a terminal for pairing and approval. [Build runs](https://github.com/Poggecci/couchmouse/actions/workflows/build-cheeseboard.yml) · [Setup and local builds](cheeseboard/README.md)
 
 ### Linux: Cursor Lags or Stutters
 
@@ -242,3 +234,33 @@ Set the repository variable `ANDROID_SIGNING_CERT_SHA256` to the SHA-256 fingerp
 - Flutter tests: `flutter test`
 - Native JVM unit tests for the HID gamepad report, descriptor and input mapping (`android/app/src/test`): after `flutter build apk` has generated the Gradle wrapper, run `cd android && ./gradlew :app:testDebugUnitTest`
 - Manual hardware checklist for gamepad mode: [`docs/gamepad/TESTING.md`](docs/gamepad/TESTING.md)
+
+### Safari keyboard testing
+
+Use Flutter, Go, and Node.js 20 or newer. Run these commands from the repository root. Install the browser once per Playwright version.
+
+```sh
+npm --prefix tools/safari ci
+npm --prefix tools/safari exec -- playwright install webkit
+```
+
+After editing the web UI, rebuild it and run the keyboard check. It exercises the iPhone-sized layout, pairing, a simulated keyboard inset, first-character input, Unicode, Backspace, and reopening the field. Screenshots are saved under `build/safari/`.
+
+```sh
+flutter build web --no-web-resources-cdn --output cheeseboard/web
+npm --prefix tools/safari run check
+```
+
+Use **serve** for a manual check in iPhone Safari or Xcode’s iPhone Simulator. Open the pairing URL printed in the terminal. The fixture auto-approves the test session and logs keyboard reports and sample text. It uses a test input adapter with no Windows input injection. Browse to the new URL if the code expires, or restart **serve** to try a fresh session.
+
+```sh
+npm --prefix tools/safari run serve
+```
+
+On the same Mac as Simulator, use the default loopback address. For a Mac on the same network as Windows, run `node tools/safari/run.cjs serve --bind ADDRESS:8788` with the Windows LAN address. For an iPhone in [BrowserStack Live](https://www.browserstack.com/docs/live/get-started/launch-dashboard), run [BrowserStack Local](https://www.browserstack.com/docs/live/local-testing/set-up-local-testing) on the machine serving the fixture and use its iOS hostname alias.
+
+```sh
+node tools/safari/run.cjs serve --host bs-local.com
+```
+
+Tap CouchMouse’s keyboard button, tap the field, and watch where Safari places its address bar and software keyboard. Type a sample, tap the shortcut row, dismiss the keyboard, and reopen the field. Compare portrait and landscape. On an iPhone with Home Screen web apps available, repeat from the Home Screen icon to compare with the normal Safari tab. Playwright covers the page layout and input handling, while the manual check covers the browser chrome and keyboard animation.

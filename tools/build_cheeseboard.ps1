@@ -1,3 +1,5 @@
+param([switch]$UseExistingWeb)
+
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $desktop = Join-Path $root 'cheeseboard'
@@ -5,12 +7,7 @@ $output = Join-Path $root 'build\cheeseboard'
 $web = Join-Path $desktop 'web'
 $resource = Join-Path $desktop 'app_windows_amd64.syso'
 
-Push-Location $root
-try {
-    flutter build web --no-web-resources-cdn --output $web
-    if ($LASTEXITCODE -ne 0) { throw 'CouchMouse Web build failed.' }
-    # Flutter stages web builds in build/web before moving them to the output
-    # directory. Check the bundle before embedding it in the executable.
+function Find-MissingWebAsset {
     $requiredWebFiles = @(
         'index.html',
         'main.dart.js',
@@ -25,14 +22,33 @@ try {
     foreach ($file in $requiredWebFiles) {
         $asset = Get-Item -LiteralPath (Join-Path $web $file) -ErrorAction SilentlyContinue
         if (!$asset -or $asset.PSIsContainer -or $asset.Length -eq 0) {
-            throw "CouchMouse Web asset missing or empty: $file. Run Flutter web builds one at a time."
+            return $file
         }
+    }
+}
+
+Push-Location $root
+try {
+    if (!$UseExistingWeb) {
+        flutter build web --no-web-resources-cdn --output $web
+        if ($LASTEXITCODE -ne 0) { throw 'CouchMouse Web build failed.' }
+
+        # Flutter can remove files when the previous build used a different path
+        # spelling for the same directory. A second build uses the updated cache.
+        if ($missingAsset = Find-MissingWebAsset) {
+            Write-Warning "CouchMouse Web asset missing or empty: $missingAsset. Rebuilding the bundle."
+            flutter build web --no-web-resources-cdn --output $web
+            if ($LASTEXITCODE -ne 0) { throw 'CouchMouse Web build failed.' }
+        }
+    }
+    if ($missingAsset = Find-MissingWebAsset) {
+        throw "CouchMouse Web asset missing or empty: $missingAsset. Rebuild CouchMouse Web before packaging."
     }
     New-Item -ItemType Directory -Force -Path $output | Out-Null
     Set-Location $desktop
     go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -manifest app.manifest -o $resource
     if ($LASTEXITCODE -ne 0) { throw 'Could not embed the Windows manifest.' }
-    go build -ldflags '-H=windowsgui' -o (Join-Path $output 'CheeseBoard.exe') .
+    go build -trimpath -ldflags '-H=windowsgui' -o (Join-Path $output 'CheeseBoard.exe') .
     if ($LASTEXITCODE -ne 0) { throw 'Cheese Board build failed.' }
 } finally {
     Pop-Location

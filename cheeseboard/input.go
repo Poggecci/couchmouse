@@ -19,6 +19,7 @@ type desktopGamepad interface {
 }
 
 var errGamepadUnavailable = errors.New("virtual gamepad unavailable")
+var errTextUnavailable = errors.New("text input unavailable")
 
 type inputSession struct {
 	mouse         desktopMouse
@@ -27,6 +28,7 @@ type inputSession struct {
 	gamepad       desktopGamepad
 	keys          [256]bool
 	mask          int
+	wheelUnits    float64
 	dx, dy, wheel float64
 }
 
@@ -61,7 +63,7 @@ func (p *inputSession) handle(data []byte) (ping bool, err error) {
 		}
 		p.dx += *msg.DX
 		p.dy += *msg.DY
-		p.wheel += *msg.Wheel * 120 // Win32 WHEEL_DELTA per detent.
+		p.wheel += *msg.Wheel * p.wheelUnits
 		x, y, scroll := int32(p.dx), int32(p.dy), int32(p.wheel)
 		p.dx -= float64(x)
 		p.dy -= float64(y)
