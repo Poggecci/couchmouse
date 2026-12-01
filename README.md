@@ -155,6 +155,12 @@ The app requests the following permissions at runtime:
 6. Once paired, select your host machine from the device list in CouchMouse and press **Connect**.
 7. Rotate your screen horizontally for the side-by-side keyboard and trackpad, or hold it vertically for single-hand trackpad use.
 
+### If Android cannot start Bluetooth input
+
+Open **Bluetooth Connections** to see the registration status. CouchMouse retries once if Android stops responding. **Reset input** releases CouchMouse’s Bluetooth mouse and keyboard registration and requests it again.
+
+If Android still cannot register the app, tap **Phone recovery steps**. On the Galaxy S25 Ultra, turning **Bluetooth** off first, disabling **Bluetooth scanning**, then turning Bluetooth back on and restoring the scanning setting allowed the existing pairing to reconnect. The dialog opens both phone settings screens.
+
 ### Using a handheld as a gamepad
 1. Pair and connect as above. If you paired before gamepad support existed, unpair and re-pair first.
 2. Open **Settings**, turn on **Advanced Settings**, then turn on **Gamepad Mode**.

@@ -87,6 +87,7 @@ void main() {
 
         const hidChannel = MethodChannel('com.example.couchmouse/hid');
         final messenger = tester.binding.defaultBinaryMessenger;
+        var resets = 0;
         final pairedDevices = [
           {'name': 'Device A', 'address': 'AA:BB:CC:DD:EE:01'},
           {'name': 'Device B', 'address': 'AA:BB:CC:DD:EE:02'},
@@ -101,6 +102,10 @@ void main() {
           }
           if (methodCall.method == 'getSdkVersion') {
             return 31;
+          }
+          if (methodCall.method == 'resetHidProfile') {
+            resets++;
+            return true;
           }
           if (methodCall.method == 'registerAppProfile') {
             return null;
@@ -178,6 +183,33 @@ void main() {
 
         expect(find.text('Device B'), findsNothing);
         expect(listTiles, findsNWidgets(2));
+
+        // The sheet stays open while native callbacks report a stall and recovery.
+        Future<void> registration(String phase) async {
+          await messenger.handlePlatformMessage(
+            hidChannel.name,
+            hidChannel.codec.encodeMethodCall(
+              MethodCall('onRegistrationChanged', {
+                'registered': phase == 'ready',
+                'phase': phase,
+              }),
+            ),
+            (_) {},
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final connect = find.widgetWithText(ElevatedButton, 'Connect').first;
+        await registration('retrying');
+        expect(tester.widget<ElevatedButton>(connect).onPressed, isNull);
+        expect(find.text('Reset input'), findsNothing);
+        await registration('failed');
+        expect(find.text('Phone recovery steps'), findsOneWidget);
+        await tester.tap(find.text('Reset input'));
+        await tester.pumpAndSettle();
+        expect(resets, 1);
+        expect(tester.widget<ElevatedButton>(connect).onPressed, isNotNull);
+        expect(find.text('Phone recovery steps'), findsNothing);
       },
     );
   });

@@ -140,7 +140,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   bool _isSupported = true;
   bool _permissionsGranted = false;
-  bool _isRegistered = false;
+  final _hidPhase = ValueNotifier(HidPhase.idle);
+  bool get _isRegistered => _hidPhase.value == HidPhase.ready;
   bool _hostAudioWarned = false;
   bool _walkthroughChecked = false;
   bool _transferringSettings = false;
@@ -216,6 +217,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   @override
   void dispose() {
+    _hidPhase.dispose();
     _interruptKeyboardInput();
     _browserGamepadTimer?.cancel();
     _mouse.release();
@@ -253,7 +255,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           final registered = call.arguments['registered'] as bool;
           if (!registered) _discardKeyboardInput();
           setState(() {
-            _isRegistered = registered;
+            _hidPhase.value = HidPhase.fromNative(
+              call.arguments['phase'],
+              registered,
+            );
           });
           if (registered) {
             _retryLastConnection();
@@ -386,6 +391,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       if (mounted && result != null) {
         final connected = result['connected'] as bool? ?? false;
         final registered = result['registered'] as bool? ?? false;
+        setState(() {
+          _hidPhase.value = HidPhase.fromNative(result['phase'], registered);
+        });
         if (connected ||
             !registered ||
             !ref.read(connectionStateProvider).isConnecting) {
@@ -398,9 +406,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               );
         }
         if (!mounted) return;
-        setState(() {
-          _isRegistered = registered;
-        });
         if (_isRegistered) {
           _retryLastConnection();
         }
@@ -479,9 +484,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  Future<void> _openBluetoothSettings() async {
+  Future<void> _openBluetoothSettings({bool scanning = false}) async {
     try {
-      await _channel.invokeMethod('openBluetoothSettings');
+      await _channel.invokeMethod(
+        scanning ? 'openScanningSettings' : 'openBluetoothSettings',
+      );
     } catch (e) {
       debugPrint("Error opening bluetooth settings: $e");
     }
@@ -530,7 +537,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text("Failed to initiate connection to $name"),
+              content: Text(
+                "Couldn’t connect to $name. If this repeats, tap Reset input.",
+              ),
               backgroundColor: Colors.redAccent,
             ),
           );
@@ -686,6 +695,20 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     }
   }
 
+  Future<void> _resetHidProfile() async {
+    try {
+      await _channel.invokeMethod('resetHidProfile');
+      await _loadConnectionState();
+    } on PlatformException catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(error.message ?? 'Could not reset Bluetooth input.'),
+        ),
+      );
+    }
+  }
+
   void _showBluetoothDevicesBottomSheet() {
     showModalBottomSheet(
       context: context,
@@ -695,11 +718,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
       builder: (BuildContext context) {
-        return BluetoothDevicesSheet(
-          isRegistered: _isRegistered,
-          onConnect: _connectToDevice,
-          onDisconnect: _disconnectDevice,
-          onRequestDiscoverable: _requestDiscoverable,
+        return ValueListenableBuilder(
+          valueListenable: _hidPhase,
+          builder: (_, phase, _) => BluetoothDevicesSheet(
+            phase: phase,
+            onReset: _resetHidProfile,
+            onSettings: _openBluetoothSettings,
+            onScanningSettings: () => _openBluetoothSettings(scanning: true),
+            onConnect: _connectToDevice,
+            onDisconnect: _disconnectDevice,
+            onRequestDiscoverable: _requestDiscoverable,
+          ),
         );
       },
     );
@@ -731,6 +760,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       return ConnectionDashboard(
         compact: compact,
         isRegistered: _isRegistered,
+        title: _hidPhase.value == HidPhase.failed
+            ? 'Bluetooth input unavailable'
+            : null,
         onTap: _showBluetoothDevicesBottomSheet,
       );
     }

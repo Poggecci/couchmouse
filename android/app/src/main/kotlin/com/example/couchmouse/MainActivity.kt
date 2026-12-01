@@ -134,6 +134,14 @@ class MainActivity : FlutterActivity() {
                         )
                     }
                 }
+            } else if (BluetoothAdapter.ACTION_STATE_CHANGED == action && registrationRequested) {
+                when (intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)) {
+                    BluetoothAdapter.STATE_TURNING_OFF -> {
+                        releaseHidProfile()
+                        setRegistrationPhase("off")
+                    }
+                    BluetoothAdapter.STATE_ON -> startRegistration()
+                }
             } else if (BluetoothDevice.ACTION_BOND_STATE_CHANGED == action) {
                 notifyFlutter("onBondStateChanged", emptyMap())
             }
@@ -143,6 +151,7 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val filter = IntentFilter(BluetoothAdapter.ACTION_SCAN_MODE_CHANGED).apply {
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
             addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
             addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
@@ -156,60 +165,120 @@ class MainActivity : FlutterActivity() {
             ?.registerInputDeviceListener(inputDeviceListener, mainHandler)
     }
 
-    private fun initBluetoothHID() {
-        val bluetoothManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        bluetoothAdapter = bluetoothManager?.adapter
-        if (bluetoothAdapter == null) {
-            Log.e(TAG, "Bluetooth not supported on this hardware configuration.")
+    private var registrationPhase = "idle"
+    private var registrationGeneration = 0
+    private var registrationRequested = false
+    private val registrationTimeout = Runnable { registrationFailed("no registration callback") }
+    private val bindRegistration = Runnable { bindHidProfile() }
+
+    private fun setRegistrationPhase(phase: String) {
+        registrationPhase = phase
+        isRegistered = phase == "ready"
+        notifyFlutter("onRegistrationChanged", mapOf("registered" to isRegistered, "phase" to phase))
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun releaseHidProfile() {
+        ++registrationGeneration
+        mainHandler.removeCallbacks(registrationTimeout)
+        mainHandler.removeCallbacks(bindRegistration)
+        val proxy = bluetoothHidDevice
+        bluetoothHidDevice = null
+        if (proxy != null) {
+            try {
+                proxy.unregisterApp()
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "Could not unregister HID profile", e)
+            } finally {
+                bluetoothAdapter?.closeProfileProxy(BluetoothProfile.HID_DEVICE, proxy)
+            }
+        }
+        hostDevice = null
+        resetHidSession()
+        HidConnectionService.stop(this)
+        updateGamepadStreaming()
+        notifyFlutter("onConnectionStateChanged", mapOf("connected" to false))
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startRegistration(reset: Boolean = false) {
+        if (!keyboardInputResumed || isDestroyed || isFinishing) return
+        bluetoothAdapter = getSystemService(BluetoothManager::class.java)?.adapter
+        if (bluetoothAdapter?.isEnabled != true) {
+            setRegistrationPhase("off")
             return
         }
+        if (!reset && registrationPhase in listOf("ready", "starting", "retrying")) return
+        if (reset && hostDevice != null) return
+        if (reset) releaseHidProfile()
+        scheduleRegistration(reset)
+    }
 
+    private fun scheduleRegistration(retry: Boolean) {
+        setRegistrationPhase(if (retry) "retrying" else "starting")
+        // Give Android time to finish an asynchronous unregister before rebinding.
+        mainHandler.postDelayed(bindRegistration, if (retry) 600L else 0L)
+    }
+
+    private fun registrationFailed(reason: String) {
+        val retry = registrationPhase == "starting" || registrationPhase == "ready"
+        Log.w(TAG, "HID registration ($registrationPhase): $reason")
+        releaseHidProfile()
+        val enabled = try {
+            bluetoothAdapter?.isEnabled == true
+        } catch (_: SecurityException) {
+            false
+        }
+        if (retry && keyboardInputResumed && enabled) {
+            scheduleRegistration(retry = true)
+        } else {
+            setRegistrationPhase(if (enabled) "failed" else "off")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun bindHidProfile() {
+        if (!keyboardInputResumed) {
+            setRegistrationPhase("idle")
+            return
+        }
+        val generation = ++registrationGeneration
+        mainHandler.postDelayed(registrationTimeout, 5_000L)
         try {
-            // Fetch proxy reference to standard system HID service
-            bluetoothAdapter?.getProfileProxy(this, object : BluetoothProfile.ServiceListener {
-                @SuppressLint("MissingPermission")
-                override fun onServiceConnected(profile: Int, proxy: BluetoothProfile?) {
-                    if (profile == BluetoothProfile.HID_DEVICE) {
-                        bluetoothHidDevice = proxy as? BluetoothHidDevice
-                        try {
-                            registerAppProfile()
-                        } catch (e: SecurityException) {
-                            Log.e(TAG, "SecurityException during profile registration: ${e.message}")
-                        } catch (e: Exception) {
-                            Log.e(TAG, "Exception during profile registration: ${e.message}")
-                        }
+            val requested = bluetoothAdapter?.getProfileProxy(this, object : BluetoothProfile.ServiceListener {
+                override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
+                    if (generation != registrationGeneration) {
+                        bluetoothAdapter?.closeProfileProxy(profile, proxy)
+                        return
+                    }
+                    bluetoothHidDevice = proxy as BluetoothHidDevice
+                    try {
+                        if (!registerAppProfile(generation)) registrationFailed("registerApp rejected")
+                    } catch (e: RuntimeException) {
+                        registrationFailed("registerApp failed: ${e.message}")
                     }
                 }
 
                 override fun onServiceDisconnected(profile: Int) {
-                    if (profile == BluetoothProfile.HID_DEVICE) {
-                        bluetoothHidDevice = null
-                        hostDevice = null
-                        isRegistered = false
-                        resetHidSession()
-                        HidConnectionService.stop(this@MainActivity)
-                        updateGamepadStreaming()
-                        notifyFlutter("onRegistrationChanged", mapOf("registered" to false))
-                        notifyFlutter("onConnectionStateChanged", mapOf("connected" to false))
-                    }
+                    if (generation == registrationGeneration) registrationFailed("profile service disconnected")
                 }
             }, BluetoothProfile.HID_DEVICE)
+            if (requested != true) {
+                registrationFailed("profile proxy unavailable")
+                return
+            }
             if (!audioProxiesRequested) {
                 audioProxiesRequested = true
                 bluetoothAdapter?.getProfileProxy(this, audioProfileListener, BluetoothProfile.A2DP)
                 bluetoothAdapter?.getProfileProxy(this, audioProfileListener, BluetoothProfile.HEADSET)
             }
-        } catch (e: SecurityException) {
-            Log.e(TAG, "SecurityException during getProfileProxy: ${e.message}")
-        } catch (e: Exception) {
-            Log.e(TAG, "Exception during getProfileProxy: ${e.message}")
+        } catch (e: RuntimeException) {
+            registrationFailed("profile proxy failed: ${e.message}")
         }
     }
 
     @SuppressLint("MissingPermission")
-    private fun registerAppProfile() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
-
+    private fun registerAppProfile(generation: Int): Boolean {
         val sdpSettings = BluetoothHidDeviceAppSdpSettings(
             "CouchMouse",
             "CouchMouse Controller",
@@ -220,119 +289,115 @@ class MainActivity : FlutterActivity() {
             HidDescriptors.COMPOSITE_DESCRIPTOR
         )
 
-        try {
-            bluetoothHidDevice?.registerApp(
-                sdpSettings,
-                // Without QoS the controller services the HID link only every ~25-35 ms,
-                // so reports leave in bursts (cursor stutter). Ask for guaranteed
-                // service with low latency, like a real mouse does.
-                hidQos(),
-                hidQos(),
-                mainExecutor,
-                object : BluetoothHidDevice.Callback() {
-                    override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
-                        Log.d(TAG, "Application HID Profile registration state: $registered")
-                        isRegistered = registered
-                        if (!registered) {
+        return bluetoothHidDevice?.registerApp(
+            sdpSettings,
+            // Without QoS the controller services the HID link only every ~25-35 ms,
+            // so reports leave in bursts (cursor stutter). Ask for guaranteed
+            // service with low latency, like a real mouse does.
+            hidQos(),
+            hidQos(),
+            { callback ->
+                mainExecutor.execute {
+                    if (generation == registrationGeneration) callback.run()
+                }
+            },
+            object : BluetoothHidDevice.Callback() {
+                override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
+                    Log.d(TAG, "Application HID Profile registration state: $registered")
+                    if (!registered) {
+                        registrationFailed("Android unregistered the app")
+                        return
+                    }
+                    mainHandler.removeCallbacks(registrationTimeout)
+                    setRegistrationPhase("ready")
+                    updateGamepadStreaming()
+                }
+
+                override fun onConnectionStateChanged(device: BluetoothDevice?, state: Int) {
+                    val isConnected = (state == BluetoothProfile.STATE_CONNECTED)
+                    val deviceName = if (isConnected) {
+                        try {
+                            device?.name ?: "Host Laptop"
+                        } catch (e: SecurityException) {
+                            Log.e(TAG, "SecurityException querying device name: ${e.message}")
+                            "Host Laptop"
+                        }
+                    } else null
+
+                    when (state) {
+                        BluetoothProfile.STATE_CONNECTED -> {
+                            Log.i(TAG, "Connected to host: $deviceName")
+                            if (hostDevice != device) resetHidSession()
+                            hostDevice = device
+                            HidConnectionService.start(this@MainActivity, deviceName ?: "host")
+                        }
+                        BluetoothProfile.STATE_DISCONNECTED -> {
+                            Log.i(TAG, "Disconnected from host")
+                            hostDevice = null
                             resetHidSession()
                             HidConnectionService.stop(this@MainActivity)
                         }
-                        updateGamepadStreaming()
-                        notifyFlutter("onRegistrationChanged", mapOf("registered" to registered))
+                        else -> return
                     }
+                    updateGamepadStreaming()
 
-                    override fun onConnectionStateChanged(device: BluetoothDevice?, state: Int) {
-                        val isConnected = (state == BluetoothProfile.STATE_CONNECTED)
-                        val deviceName = if (isConnected) {
-                            try {
-                                device?.name ?: "Host Laptop"
-                            } catch (e: SecurityException) {
-                                Log.e(TAG, "SecurityException querying device name: ${e.message}")
-                                "Host Laptop"
-                            }
-                        } else null
-                        
-                        when (state) {
-                            BluetoothProfile.STATE_CONNECTED -> {
-                                Log.i(TAG, "Connected to host: $deviceName")
-                                if (hostDevice != device) resetHidSession()
-                                hostDevice = device
-                                HidConnectionService.start(this@MainActivity, deviceName ?: "host")
-                            }
-                            BluetoothProfile.STATE_DISCONNECTED -> {
-                                Log.i(TAG, "Disconnected from host")
-                                hostDevice = null
-                                resetHidSession()
-                                HidConnectionService.stop(this@MainActivity)
-                            }
-                            else -> return
-                        }
-                        updateGamepadStreaming()
-
-                        notifyFlutter(
-                            "onConnectionStateChanged",
-                            mapOf(
-                                "connected" to isConnected,
-                                "deviceName" to deviceName,
-                                "deviceAddress" to device?.address?.takeIf { isConnected }
-                            )
+                    notifyFlutter(
+                        "onConnectionStateChanged",
+                        mapOf(
+                            "connected" to isConnected,
+                            "deviceName" to deviceName,
+                            "deviceAddress" to device?.address?.takeIf { isConnected }
                         )
-                        if (isConnected) notifyHostAudio()
-                    }
+                    )
+                    if (isConnected) notifyHostAudio()
+                }
 
-                    override fun onGetReport(device: BluetoothDevice?, type: Byte, id: Byte, bufferSize: Int) {
-                        Log.d(TAG, "onGetReport: type=$type, id=$id, bufferSize=$bufferSize")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                            val data = when (id.toInt()) {
-                                1 -> ByteArray(8) // Keyboard
-                                2 -> ByteArray(4) // Mouse
-                                GamepadReport.REPORT_ID -> gamepadPump.currentReport() // Gamepad
-                                else -> ByteArray(bufferSize.coerceAtLeast(1))
-                            }
-                            try {
-                                bluetoothHidDevice?.replyReport(device, type, id, data)
-                            } catch (e: SecurityException) {
-                                Log.e(TAG, "SecurityException in replyReport: ${e.message}")
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Exception in replyReport: ${e.message}")
-                            }
+                override fun onGetReport(device: BluetoothDevice?, type: Byte, id: Byte, bufferSize: Int) {
+                    Log.d(TAG, "onGetReport: type=$type, id=$id, bufferSize=$bufferSize")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        val data = when (id.toInt()) {
+                            1 -> ByteArray(8) // Keyboard
+                            2 -> ByteArray(4) // Mouse
+                            GamepadReport.REPORT_ID -> gamepadPump.currentReport() // Gamepad
+                            else -> ByteArray(bufferSize.coerceAtLeast(1))
                         }
-                    }
-
-                    override fun onSetReport(device: BluetoothDevice?, type: Byte, id: Byte, data: ByteArray?) {
-                        Log.d(TAG, "onSetReport: type=$type, id=$id")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                            try {
-                                bluetoothHidDevice?.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
-                            } catch (e: SecurityException) {
-                                Log.e(TAG, "SecurityException in reportError: ${e.message}")
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Exception in reportError: ${e.message}")
-                            }
-                        }
-                    }
-
-                    override fun onSetProtocol(device: BluetoothDevice?, protocol: Byte) {
-                        Log.d(TAG, "onSetProtocol: protocol=$protocol")
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                            try {
-                                bluetoothHidDevice?.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
-                            } catch (e: SecurityException) {
-                                Log.e(TAG, "SecurityException in reportError: ${e.message}")
-                            } catch (e: Exception) {
-                                Log.e(TAG, "Exception in reportError: ${e.message}")
-                            }
+                        try {
+                            bluetoothHidDevice?.replyReport(device, type, id, data)
+                        } catch (e: SecurityException) {
+                            Log.e(TAG, "SecurityException in replyReport: ${e.message}")
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Exception in replyReport: ${e.message}")
                         }
                     }
                 }
-            )
-        } catch (e: SecurityException) {
-            Log.e(TAG, "SecurityException inside registerApp: ${e.message}")
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "Exception inside registerApp: ${e.message}")
-            throw e
-        }
+
+                override fun onSetReport(device: BluetoothDevice?, type: Byte, id: Byte, data: ByteArray?) {
+                    Log.d(TAG, "onSetReport: type=$type, id=$id")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        try {
+                            bluetoothHidDevice?.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
+                        } catch (e: SecurityException) {
+                            Log.e(TAG, "SecurityException in reportError: ${e.message}")
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Exception in reportError: ${e.message}")
+                        }
+                    }
+                }
+
+                override fun onSetProtocol(device: BluetoothDevice?, protocol: Byte) {
+                    Log.d(TAG, "onSetProtocol: protocol=$protocol")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        try {
+                            bluetoothHidDevice?.reportError(device, BluetoothHidDevice.ERROR_RSP_SUCCESS)
+                        } catch (e: SecurityException) {
+                            Log.e(TAG, "SecurityException in reportError: ${e.message}")
+                        } catch (e: Exception) {
+                            Log.e(TAG, "Exception in reportError: ${e.message}")
+                        }
+                    }
+                }
+            }
+        ) == true
     }
 
     @SuppressLint("MissingPermission")
@@ -435,17 +500,14 @@ class MainActivity : FlutterActivity() {
                 "getSdkVersion" -> {
                     result.success(Build.VERSION.SDK_INT)
                 }
-                "registerAppProfile" -> {
+                "registerAppProfile", "resetHidProfile" -> {
                     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
                         result.error("UNSUPPORTED", "Bluetooth HID requires Android 9+", null)
                         return@setMethodCallHandler
                     }
                     try {
-                        if (bluetoothHidDevice == null) {
-                            initBluetoothHID()
-                        } else if (!isRegistered) {
-                            registerAppProfile()
-                        }
+                        registrationRequested = true
+                        startRegistration(reset = call.method == "resetHidProfile")
                         result.success(true)
                     } catch (e: SecurityException) {
                         result.error("SECURITY_EXCEPTION", "Permission denied: ${e.message}", null)
@@ -469,15 +531,29 @@ class MainActivity : FlutterActivity() {
                             "connected" to true, 
                             "deviceName" to deviceName,
                             "deviceAddress" to deviceAddress,
-                            "registered" to isRegistered
+                            "registered" to isRegistered,
+                            "phase" to registrationPhase
                         ))
                     } else {
                         result.success(mapOf(
                             "connected" to false, 
                             "deviceName" to null,
                             "deviceAddress" to null,
-                            "registered" to isRegistered
+                            "registered" to isRegistered,
+                            "phase" to registrationPhase
                         ))
+                    }
+                }
+                "openScanningSettings" -> {
+                    try {
+                        try {
+                            startActivity(Intent("android.settings.LOCATION_SCANNING_SETTINGS"))
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                        }
+                        result.success(true)
+                    } catch (e: RuntimeException) {
+                        result.error("ERROR", "Could not open scanning settings", e.message)
                     }
                 }
                 "openBluetoothSettings" -> {
@@ -526,8 +602,8 @@ class MainActivity : FlutterActivity() {
                     }
                     val hid = bluetoothHidDevice
                     val adapter = bluetoothAdapter
-                    if (hid == null || adapter == null) {
-                        result.error("UNAVAILABLE", "Bluetooth HID device proxy not initialized", null)
+                    if (!isRegistered || hid == null || adapter == null) {
+                        result.error("HID_NOT_READY", "Open Bluetooth Connections to reset the mouse and keyboard.", null)
                         return@setMethodCallHandler
                     }
                     try {
@@ -976,6 +1052,10 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        registrationRequested = false
+        ++registrationGeneration
+        mainHandler.removeCallbacks(registrationTimeout)
+        mainHandler.removeCallbacks(bindRegistration)
         mainHandler.removeCallbacks(linkKeepAliveTick)
         releaseKeyboard()
         gamepadSender.removeCallbacksAndMessages(null)
@@ -998,7 +1078,7 @@ class MainActivity : FlutterActivity() {
         super.onDestroy()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && bluetoothAdapter != null) {
             try {
-                if (isRegistered) {
+                if (bluetoothHidDevice != null) {
                     bluetoothHidDevice?.unregisterApp()
                     isRegistered = false
                 }

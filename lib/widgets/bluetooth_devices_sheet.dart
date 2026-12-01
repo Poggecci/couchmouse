@@ -4,15 +4,42 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../settings_providers.dart';
 
+enum HidPhase {
+  idle,
+  starting,
+  retrying,
+  failed,
+  off,
+  ready;
+
+  static HidPhase fromNative(Object? phase, bool registered) =>
+      values.where((value) => value.name == phase).firstOrNull ??
+      (registered ? ready : idle);
+
+  String get status => switch (this) {
+    starting || idle => 'Starting Bluetooth input…',
+    retrying => 'Resetting Bluetooth input…',
+    failed => 'Android couldn’t start the mouse and keyboard.',
+    off => 'Bluetooth is off',
+    ready => 'Disconnected',
+  };
+}
+
 class BluetoothDevicesSheet extends ConsumerWidget {
-  final bool isRegistered;
+  final HidPhase phase;
+  final VoidCallback onReset;
+  final VoidCallback onSettings;
+  final VoidCallback onScanningSettings;
   final Future<void> Function(String address, String name) onConnect;
   final Future<void> Function() onDisconnect;
   final VoidCallback onRequestDiscoverable;
 
   const BluetoothDevicesSheet({
     super.key,
-    required this.isRegistered,
+    required this.phase,
+    required this.onReset,
+    required this.onSettings,
+    required this.onScanningSettings,
     required this.onConnect,
     required this.onDisconnect,
     required this.onRequestDiscoverable,
@@ -120,7 +147,7 @@ class BluetoothDevicesSheet extends ConsumerWidget {
                     child: Text(
                       connection.isConnected
                           ? "Connected: ${connection.connectedDeviceName ?? 'Host Laptop'}"
-                          : "Disconnected",
+                          : phase.status,
                       style: TextStyle(
                         fontSize: 13,
                         fontWeight: FontWeight.w700,
@@ -130,6 +157,18 @@ class BluetoothDevicesSheet extends ConsumerWidget {
                       ),
                     ),
                   ),
+                  if (!connection.isConnected &&
+                      !connection.isConnecting &&
+                      (phase == HidPhase.ready || phase == HidPhase.failed))
+                    TextButton(
+                      onPressed: onReset,
+                      child: const Text('Reset input'),
+                    ),
+                  if (phase == HidPhase.off)
+                    TextButton(
+                      onPressed: onSettings,
+                      child: const Text('Settings'),
+                    ),
                   if (connection.isConnected)
                     TextButton(
                       onPressed: () async {
@@ -250,7 +289,9 @@ class BluetoothDevicesSheet extends ConsumerWidget {
                                     size: 22,
                                   )
                                 : ElevatedButton(
-                                    onPressed: connection.isConnecting
+                                    onPressed:
+                                        connection.isConnecting ||
+                                            phase != HidPhase.ready
                                         ? null
                                         : () async {
                                             await onConnect(address, name);
@@ -306,13 +347,45 @@ class BluetoothDevicesSheet extends ConsumerWidget {
               ),
             ),
             SizedBox(height: isLandscape ? 8 : 16),
-            PulsatingGlowButton(
-              isDiscoverable: discoverable.isDiscoverable,
-              remainingSeconds: discoverable.remainingSeconds,
-              label: "Make Discoverable",
-              isLandscape: isLandscape,
-              onPressed: onRequestDiscoverable,
-            ),
+            if (phase == HidPhase.failed)
+              TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (context) => AlertDialog(
+                    title: const Text('Restart Bluetooth on your phone'),
+                    scrollable: true,
+                    content: const Text(
+                      '1. Open Bluetooth settings and turn Bluetooth off. Return here.\n\n'
+                      '2. Open Scanning settings. If Bluetooth scanning is on, turn it off. Return here.\n\n'
+                      '3. Turn Bluetooth back on, then restore your original scanning setting. Return to CouchMouse.\n\n'
+                      'If input still won’t start, restart the phone and reopen CouchMouse.',
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(context),
+                        child: const Text('Close'),
+                      ),
+                      TextButton(
+                        onPressed: onScanningSettings,
+                        child: const Text('Scanning settings'),
+                      ),
+                      TextButton(
+                        onPressed: onSettings,
+                        child: const Text('Bluetooth settings'),
+                      ),
+                    ],
+                  ),
+                ),
+                child: const Text('Phone recovery steps'),
+              )
+            else
+              PulsatingGlowButton(
+                isDiscoverable: discoverable.isDiscoverable,
+                remainingSeconds: discoverable.remainingSeconds,
+                label: "Make Discoverable",
+                isLandscape: isLandscape,
+                onPressed: onRequestDiscoverable,
+              ),
             SizedBox(height: isLandscape ? 4 : 10),
           ],
         ),
