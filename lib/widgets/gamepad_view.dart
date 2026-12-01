@@ -14,12 +14,14 @@ class GamepadModeView extends ConsumerWidget {
   final bool isRegistered;
   final VoidCallback onConnectionTap;
   final VoidCallback onExit;
+  final Widget? lanDashboard;
 
   const GamepadModeView({
     super.key,
     required this.isRegistered,
     required this.onConnectionTap,
     required this.onExit,
+    this.lanDashboard,
   });
 
   @override
@@ -32,10 +34,11 @@ class GamepadModeView extends ConsumerWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          ConnectionDashboard(
-            isRegistered: isRegistered,
-            onTap: onConnectionTap,
-          ),
+          lanDashboard ??
+              ConnectionDashboard(
+                isRegistered: isRegistered,
+                onTap: onConnectionTap,
+              ),
           _ControllerStatus(controllers: controllers),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -50,10 +53,13 @@ class GamepadModeView extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 8),
             child: Text(
-              "Your device's buttons and sticks are sent to the connected "
-              "host as a Bluetooth gamepad. Keep CouchMouse open while you play. "
-              "If the host doesn't see a controller after an update, unpair "
-              "and re-pair this device.",
+              lanDashboard != null
+                  ? 'Press a button to let your browser detect the controller. '
+                        'Keep CouchMouse open while you play.'
+                  : "Your device's buttons and sticks are sent to the connected "
+                        "host as a Bluetooth gamepad. Keep CouchMouse open while you play. "
+                        "If the host doesn't see a controller after an update, unpair "
+                        "and re-pair this device.",
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 12,

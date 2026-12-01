@@ -7,6 +7,9 @@ import 'keyboard_layouts.dart' show KeyboardKind;
 import 'settings_store.dart';
 
 class CouchMouseSettings {
+  double get effectiveScrollSensitivity =>
+      0.05 + ((scrollSensitivity - 1) / 4) * (3.0 - 0.05);
+
   final double sensitivity;
   final bool mouseAcceleration;
   final bool trackpadOnLeft;

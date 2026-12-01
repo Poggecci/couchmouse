@@ -1,16 +1,21 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'app_theme.dart';
+import 'browser_controls.dart'
+    if (dart.library.js_interop) 'browser_controls.web.dart';
 import 'settings_providers.dart';
 import 'settings_store.dart';
 import 'gamepad_state.dart';
 import 'keyboard_layouts.dart';
+import 'lan_input.dart';
+import 'mouse_input.dart';
 import 'widgets/trackpad.dart';
 import 'widgets/scroll_wheel.dart';
 import 'widgets/click_buttons.dart';
@@ -21,13 +26,25 @@ import 'widgets/bluetooth_devices_sheet.dart';
 import 'widgets/walkthrough_dialog.dart';
 import 'widgets/gamepad_view.dart';
 import 'widgets/typing_box.dart';
+import 'widgets/lan_connection_sheet.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  final pairingCode = kIsWeb ? takePairingCode() : null;
+  if (kIsWeb) {
+    LicenseRegistry.addLicense(() async* {
+      final license = await rootBundle.loadString(
+        'assets/fonts/PlusJakartaSans-OFL.txt',
+      );
+      yield LicenseEntryWithLineBreaks(['Plus Jakarta Sans'], license);
+    });
+  }
   final prefs = await SharedPreferences.getInstance();
   final SettingsStore settings;
   try {
-    settings = await SettingsStore.open();
+    settings = kIsWeb
+        ? SettingsStore.openWeb(prefs)
+        : await SettingsStore.open();
   } catch (error) {
     debugPrint('Could not load settings: ${error.runtimeType}');
     runApp(
@@ -47,19 +64,21 @@ void main() async {
     );
     return;
   }
-  SystemChrome.setPreferredOrientations([
-    DeviceOrientation.portraitUp,
-    DeviceOrientation.portraitDown,
-    DeviceOrientation.landscapeLeft,
-    DeviceOrientation.landscapeRight,
-  ]);
+  if (!kIsWeb) {
+    SystemChrome.setPreferredOrientations([
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+  }
   runApp(
     ProviderScope(
       overrides: [
         sharedPreferencesProvider.overrideWithValue(prefs),
         settingsStoreProvider.overrideWithValue(settings),
       ],
-      child: const CouchMouseApp(),
+      child: CouchMouseApp(initialPairingCode: pairingCode),
     ),
   );
 }
@@ -74,7 +93,9 @@ enum _TextSource {
 }
 
 class CouchMouseApp extends ConsumerWidget {
-  const CouchMouseApp({super.key});
+  const CouchMouseApp({super.key, this.initialPairingCode});
+
+  final String? initialPairingCode;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -90,13 +111,15 @@ class CouchMouseApp extends ConsumerWidget {
         value: Theme.of(context).appBarTheme.systemOverlayStyle!,
         child: child!,
       ),
-      home: const HomeScreen(),
+      home: HomeScreen(initialPairingCode: initialPairingCode),
     );
   }
 }
 
 class HomeScreen extends ConsumerStatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.initialPairingCode});
+
+  final String? initialPairingCode;
 
   @override
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
@@ -105,7 +128,15 @@ class HomeScreen extends ConsumerStatefulWidget {
 class _HomeScreenState extends ConsumerState<HomeScreen>
     with WidgetsBindingObserver {
   static const _channel = MethodChannel('com.example.couchmouse/hid');
-  static const _mouseChannel = MethodChannel('com.example.couchmouse/mouse');
+  late final _lan = kIsWeb ? LanInput(Uri.base) : null;
+  late final _iosKeyboard = kIsWeb && browserUsesIOSKeyboard;
+  String get _keyboardSentinel => _iosKeyboard ? '\u2060' : ' ';
+  late final _mouse = MouseInput(_lan ?? AndroidMouseOutput());
+  bool _resumeLan = false;
+  bool _wasLanReady = false;
+  Timer? _browserGamepadTimer;
+  String? _browserGamepadName;
+  GamepadSnapshot? _browserGamepadSnapshot;
 
   bool _isSupported = true;
   bool _permissionsGranted = false;
@@ -123,14 +154,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   bool _invertTwoFingerScroll = false;
   double _scrollSensitivity = 1.0;
   double _scrollMomentum = 0.0;
-
-  double _fractionalDx = 0.0;
-  double _fractionalDy = 0.0;
-  double _fractionalWheel = 0.0;
-  int _lastButtonsState = 0;
-
-  bool _leftActive = false;
-  bool _rightActive = false;
 
   final Set<int> _activeScancodes = {};
   int _modifiersBitmask = 0;
@@ -161,7 +184,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       if (!mounted) return;
       setState(() {
         _builtInKeyboardActive = _builtInKeyboardFocusNode.hasFocus;
-        if (!_builtInKeyboardFocusNode.hasFocus) {
+        if (!_iosKeyboard && !_builtInKeyboardFocusNode.hasFocus) {
           final orientation =
               MediaQuery.maybeOrientationOf(context) ?? Orientation.portrait;
           if (orientation == Orientation.portrait) {
@@ -170,7 +193,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         }
       });
     });
-    _builtInKeyboardController = TextEditingController(text: " ");
+    _builtInKeyboardController = TextEditingController.fromValue(
+      TextEditingValue(
+        text: _keyboardSentinel,
+        selection: const TextSelection.collapsed(offset: 1),
+      ),
+    );
+    if (_iosKeyboard) {
+      _builtInKeyboardController.addListener(_handleLiveKeyboardChange);
+    }
+    if (_lan case final lan?) {
+      _permissionsGranted = true;
+      lan.addListener(_lanConnectionChanged);
+      lan.connect(pairingCode: widget.initialPairingCode);
+      return;
+    }
     _checkSupportAndPermissions();
     _setupPlatformChannel();
     _syncGamepadReportRateToNative(ref.read(gamepadReportRateProvider));
@@ -180,6 +217,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   @override
   void dispose() {
     _interruptKeyboardInput();
+    _browserGamepadTimer?.cancel();
+    _mouse.release();
+    _lan?.removeListener(_lanConnectionChanged);
+    _lan?.dispose();
     WidgetsBinding.instance.removeObserver(this);
     _builtInKeyboardFocusNode.dispose();
     _builtInKeyboardController.dispose();
@@ -197,6 +238,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           final deviceAddress = call.arguments['deviceAddress'] as String?;
           if (!connected) {
             _discardKeyboardInput();
+            setState(_mouse.release);
             _hostAudioWarned = false;
           }
           await ref
@@ -381,16 +423,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             .read(settingsProvider.notifier)
             .exportSettings();
         if (!mounted) return;
-        final saved = await SettingsStore.channel.invokeMethod<bool>(
-          'exportSettings',
-          {'contents': backup},
-        );
+        final saved = kIsWeb
+            ? saveBrowserBackup(backup)
+            : await SettingsStore.channel.invokeMethod<bool>('exportSettings', {
+                'contents': backup,
+              });
         if (saved != true) return;
         message = 'Settings backup saved.';
       } else {
-        final backup = await SettingsStore.channel.invokeMethod<Uint8List>(
-          'importSettings',
-        );
+        final backup = kIsWeb
+            ? await openBrowserBackup()
+            : await SettingsStore.channel.invokeMethod<Uint8List>(
+                'importSettings',
+              );
         if (!mounted || backup == null) return;
         await ref.read(settingsProvider.notifier).importSettings(backup);
         message = 'Settings restored.';
@@ -539,6 +584,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   Future<void> _disconnectDevice() async {
     _discardKeyboardInput();
+    setState(_mouse.release);
     try {
       final success =
           await _channel.invokeMethod<bool>('disconnectDevice') ?? false;
@@ -561,6 +607,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (_lan case final lan?) {
+      if (state == AppLifecycleState.resumed) {
+        _keyboardInputFocused = true;
+        if (_resumeLan) {
+          _resumeLan = false;
+          lan.connect();
+        }
+      } else if ((state == AppLifecycleState.hidden ||
+              state == AppLifecycleState.paused ||
+              state == AppLifecycleState.detached) &&
+          (lan.status == LanStatus.ready ||
+              lan.status == LanStatus.reconnecting)) {
+        _resumeLan = true;
+        _keyboardInputFocused = false;
+        _interruptKeyboardInput();
+        _keyboardMode = false;
+        _keyboardDidOpen = false;
+        _builtInKeyboardFocusNode.unfocus();
+        _mouse.release();
+        lan.disconnect();
+      }
+      return;
+    }
     if (state == AppLifecycleState.resumed) {
       if (!_keyboardInputFocused) {
         setState(() => _keyboardInputFocused = true);
@@ -571,6 +640,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       _keyboardInputFocused = false;
       _interruptKeyboardInput();
       setState(() {
+        _mouse.release();
         _keyboardMode = false;
         _keyboardDidOpen = false;
       });
@@ -635,44 +705,72 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  Future<void> _sendReport({
-    required int buttons,
-    required double dx,
-    required double dy,
-    double wheel = 0,
-    bool force = false,
-  }) async {
-    double totalDx = dx + _fractionalDx;
-    double totalDy = dy + _fractionalDy;
-    double totalWheel = wheel + _fractionalWheel;
+  Widget _buildClickButtons({required bool compact}) => ClickButtons(
+    compact: compact,
+    immediate: _lan != null,
+    leftActive: _mouse.isHeld(MouseInput.left),
+    rightActive: _mouse.isHeld(MouseInput.right),
+    onButtonChanged: (button, pressed) =>
+        setState(() => _mouse.hold(button, pressed)),
+  );
 
-    int intDx = totalDx.truncate();
-    int intDy = totalDy.truncate();
-    int intWheel = totalWheel.truncate();
-
-    _fractionalDx = totalDx - intDx;
-    _fractionalDy = totalDy - intDy;
-    _fractionalWheel = totalWheel - intWheel;
-
-    // No ±127 clamp here: the native pump carries larger motion into the
-    // following reports.
-    if (intDx != 0 || intDy != 0 || intWheel != 0) {
-      _sendMouse('move', [intDx, intDy, intWheel]);
+  void _lanConnectionChanged() {
+    final ready = _lan!.status == LanStatus.ready;
+    if (_wasLanReady != ready) {
+      _mouse.release();
+      _discardKeyboardInput();
     }
-    if (force || buttons != _lastButtonsState) {
-      _lastButtonsState = buttons;
-      _sendMouse('buttons', [buttons, force]);
-    }
+    _wasLanReady = ready;
+    _updateBrowserGamepad();
+    setState(() {});
   }
 
-  /// Fire-and-forget: the native side paces mouse reports on its own thread,
-  /// so a touch event never waits for a reply.
-  void _sendMouse(String method, List<Object> args) {
-    _mouseChannel.invokeMethod<void>(method, args).catchError((Object e) {
-      if (e is! MissingPluginException) {
-        debugPrint("Error dispatching HID mouse event: $e");
-      }
-    });
+  Widget _connectionDashboard({required bool compact}) {
+    final lan = _lan;
+    if (lan == null) {
+      return ConnectionDashboard(
+        compact: compact,
+        isRegistered: _isRegistered,
+        onTap: _showBluetoothDevicesBottomSheet,
+      );
+    }
+    final status = lan.status;
+    return ConnectionDashboard(
+      compact: compact,
+      isRegistered: status != LanStatus.disconnected,
+      connected: status == LanStatus.ready,
+      title: switch (status) {
+        LanStatus.pairing => 'Pair with Cheese Board',
+        LanStatus.awaitingApproval =>
+          compact ? 'Match ${lan.pairingPhrase}' : lan.pairingPhrase,
+        LanStatus.ready => 'Connected',
+        LanStatus.disconnected =>
+          lan.error == null
+              ? 'Connect to Cheese Board'
+              : 'Connection interrupted',
+        LanStatus.connecting => 'Connecting…',
+        LanStatus.reconnecting => 'Reconnecting…',
+      },
+      description:
+          lan.error ??
+          switch (status) {
+            LanStatus.pairing => 'Scan the QR code in Cheese Board',
+            LanStatus.awaitingApproval =>
+              'Match this phrase in Cheese Board on your computer',
+            LanStatus.ready => 'Cheese Board · ${lan.origin.authority}',
+            LanStatus.disconnected => 'Tap to connect',
+            LanStatus.connecting ||
+            LanStatus.reconnecting => 'Connecting to Cheese Board',
+          },
+      icon: Icons.desktop_windows_rounded,
+      tooltip: 'Cheese Board connection',
+      onTap: () => showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (_) => LanConnectionSheet(connection: lan),
+      ),
+    );
   }
 
   Future<bool> _sendKeyboardReport() {
@@ -692,6 +790,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   }
 
   Future<bool> _sendKeyboardBytes(List<int> bytes) async {
+    if (_lan case final lan?) return lan.keyboard(bytes);
     try {
       await _channel.invokeMethod('sendKeyboardReport', {'bytes': bytes});
       return true;
@@ -733,6 +832,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   /// Tells the native side whether to capture controller input, and refreshes
   /// the list of physical controllers when turning it on.
   Future<void> _syncGamepadModeToNative(bool enabled) async {
+    if (_lan != null) {
+      _updateBrowserGamepad();
+      return;
+    }
     try {
       await _channel.invokeMethod('setGamepadMode', {'enabled': enabled});
       if (!enabled) {
@@ -752,11 +855,70 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   }
 
   Future<void> _syncGamepadReportRateToNative(int hz) async {
+    if (_lan != null) {
+      _browserGamepadTimer?.cancel();
+      _browserGamepadTimer = null;
+      _updateBrowserGamepad();
+      return;
+    }
     try {
       await _channel.invokeMethod('setGamepadReportRate', {'hz': hz});
     } catch (e) {
       debugPrint("Error setting gamepad report rate: $e");
     }
+  }
+
+  String? get _lanGamepadIssue {
+    final lan = _lan;
+    if (lan == null) return null;
+    return browserGamepadIssue ??
+        (lan.status != LanStatus.ready
+            ? 'Connect to Cheese Board first.'
+            : !lan.supportsGamepad
+            ? 'Cheese Board needs a compatible ViGEmBus driver.'
+            : null);
+  }
+
+  void _updateBrowserGamepad() {
+    final lan = _lan!;
+    if (_lanGamepadIssue != null || !ref.read(gamepadModeProvider)) {
+      _browserGamepadTimer?.cancel();
+      _browserGamepadTimer = null;
+      if (_browserGamepadSnapshot != null) {
+        lan.stopGamepad();
+        _browserGamepadSnapshot = null;
+        _browserGamepadName = null;
+        ref.read(gamepadControllersProvider.notifier).update(const []);
+        ref
+            .read(gamepadLiveStateProvider.notifier)
+            .update(GamepadSnapshot.neutral);
+      }
+      return;
+    }
+    final hz = ref.read(gamepadReportRateProvider);
+    _browserGamepadTimer ??= Timer.periodic(
+      Duration(milliseconds: 1000 ~/ hz),
+      (_) {
+        final pad = readBrowserGamepad();
+        if (pad?.name != _browserGamepadName) {
+          _browserGamepadName = pad?.name;
+          ref
+              .read(gamepadControllersProvider.notifier)
+              .update(pad == null ? const [] : [pad.name]);
+        }
+        final snapshot = pad?.snapshot;
+        if (snapshot == _browserGamepadSnapshot) return;
+        _browserGamepadSnapshot = snapshot;
+        ref
+            .read(gamepadLiveStateProvider.notifier)
+            .update(snapshot ?? GamepadSnapshot.neutral);
+        if (snapshot == null) {
+          lan.stopGamepad();
+        } else {
+          lan.gamepad(snapshot);
+        }
+      },
+    );
   }
 
   void _onGamepadModeChanged(bool enabled) {
@@ -776,23 +938,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   void _resetHidState() {
     _discardKeyboardInput();
     setState(() {
-      _lastButtonsState = 0;
-      _leftActive = false;
-      _rightActive = false;
+      _mouse.release();
       _fnActive = false;
     });
     _enqueueKeyboardOperation(() async {
       await _sendKeyboardReport();
     });
-    // Forced: _lastButtonsState was just zeroed above, so an unforced send
-    // would be skipped and a held mouse button would stay stuck on the host.
-    _sendReport(buttons: 0, dx: 0, dy: 0, force: true);
-  }
-
-  Future<void> _tapClick() async {
-    await _sendReport(buttons: 0x01, dx: 0, dy: 0, wheel: 0);
-    await Future.delayed(const Duration(milliseconds: 15));
-    await _sendReport(buttons: 0x00, dx: 0, dy: 0, wheel: 0);
   }
 
   Future<void> _handleKeyTap(KeyInfo key) =>
@@ -887,53 +1038,82 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     return KeyEventResult.handled;
   }
 
-  Widget _buildHiddenTextField() {
-    return SizedBox(
-      width: 1,
-      height: 1,
-      child: Opacity(
-        opacity: 0.0,
-        child: TextField(
-          controller: _builtInKeyboardController,
-          focusNode: _builtInKeyboardFocusNode,
-          autocorrect: false,
-          enableSuggestions: false,
-          keyboardType: TextInputType.visiblePassword,
-          textInputAction: TextInputAction.send,
-          onChanged: (val) {
-            if (val.length > 1) {
-              String typed = val.substring(1);
-              for (int i = 0; i < typed.length; i++) {
-                String char = typed[i];
-                if (KeyboardLayouts.charToScancode.containsKey(char)) {
-                  _queueKeyStroke(
-                    KeyboardLayouts.charToScancode[char]!,
-                    shift: false,
-                  );
-                } else if (KeyboardLayouts.shiftCharToScancode.containsKey(
-                  char,
-                )) {
-                  _queueKeyStroke(
-                    KeyboardLayouts.shiftCharToScancode[char]!,
-                    shift: true,
-                  );
-                }
-              }
-            } else if (val.isEmpty) {
-              _queueKeyStroke(0x2A);
+  void _handleLiveKeyboardChange() {
+    final value = _builtInKeyboardController.value;
+    if (value.isComposingRangeValid && !value.composing.isCollapsed) return;
+    final text = value.text;
+    if (text == _keyboardSentinel) return;
+    if (text.isEmpty) {
+      _queueKeyStroke(0x2A);
+    } else {
+      final typed = _iosKeyboard || text.startsWith(_keyboardSentinel)
+          ? text.replaceFirst(_keyboardSentinel, '')
+          : text;
+      for (final rune in typed.runes) {
+        final char = String.fromCharCode(rune);
+        final unshifted = KeyboardLayouts.charToScancode[char];
+        final shifted = KeyboardLayouts.shiftCharToScancode[char];
+        if (unshifted != null) {
+          _queueKeyStroke(unshifted);
+        } else if (shifted != null) {
+          _queueKeyStroke(shifted, shift: true);
+        } else if (_iosKeyboard && rune > 159) {
+          _enqueueKeyboardOperation(() async {
+            if (_activeScancodes.isEmpty && _modifiersBitmask == 0) {
+              await _lan!.text(char);
             }
-            _builtInKeyboardController.text = " ";
-            _builtInKeyboardController.selection =
-                const TextSelection.collapsed(offset: 1);
-          },
-          onSubmitted: (_) {
-            _queueKeyStroke(0x28);
-            _builtInKeyboardFocusNode.requestFocus();
-          },
-        ),
-      ),
+          });
+        }
+      }
+    }
+    _builtInKeyboardController.value = TextEditingValue(
+      text: _keyboardSentinel,
+      selection: const TextSelection.collapsed(offset: 1),
     );
   }
+
+  Widget _buildLiveTextField({required bool visible}) {
+    final field = TextField(
+      controller: _builtInKeyboardController,
+      focusNode: _builtInKeyboardFocusNode,
+      autocorrect: false,
+      enableSuggestions: false,
+      keyboardType: visible
+          ? TextInputType.text
+          : TextInputType.visiblePassword,
+      textInputAction: TextInputAction.send,
+      decoration: visible
+          ? const InputDecoration(
+              labelText: 'Type to send keys',
+              floatingLabelBehavior: FloatingLabelBehavior.always,
+              border: OutlineInputBorder(),
+              isDense: true,
+            )
+          : null,
+      onChanged: visible ? null : (_) => _handleLiveKeyboardChange(),
+      onEditingComplete: visible ? () {} : null,
+      onSubmitted: (_) {
+        _queueKeyStroke(0x28);
+        _builtInKeyboardFocusNode.requestFocus();
+      },
+    );
+    return visible
+        ? Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+            child: field,
+          )
+        : SizedBox(
+            width: 1,
+            height: 1,
+            child: Opacity(opacity: 0, child: field),
+          );
+  }
+
+  Widget _buildTypingBox() => TypingBox(
+    controller: _typingBoxController,
+    focusNode: _builtInKeyboardFocusNode,
+    onSend: _sendTypingBox,
+  );
 
   Widget _buildUnsupportedView() {
     return Center(
@@ -1149,12 +1329,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (_typingText || !_keyboardInputFocused) return;
 
     final generation = _keyboardQueueGeneration;
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    String? rawText;
+    if (!kIsWeb || browserSecure) {
+      try {
+        rawText = (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+      } on PlatformException {
+        if (!kIsWeb) rethrow;
+      }
+    }
+    if (kIsWeb && rawText == null && mounted) {
+      rawText = await _pasteFromBrowser();
+      if (rawText == null) return;
+    }
     if (!mounted || _typingText || generation != _keyboardQueueGeneration) {
       return;
     }
 
-    final rawText = data?.text;
     if (rawText == null || rawText.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1166,23 +1356,54 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       return;
     }
 
-    await _typeText(
-      KeyboardLayouts.typableText(rawText),
-      _TextSource.clipboard,
+    await _typeText(_normalizeText(rawText), _TextSource.clipboard);
+  }
+
+  Future<String?> _pasteFromBrowser() {
+    String value = '';
+    return showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Paste clipboard'),
+        content: TextField(
+          autofocus: true,
+          minLines: 3,
+          maxLines: 6,
+          onChanged: (text) => value = text,
+          decoration: const InputDecoration(
+            hintText: 'Use your browser’s Paste command here',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, value),
+            child: const Text('Send'),
+          ),
+        ],
+      ),
     );
   }
 
+  String _normalizeText(String value) => _lan == null
+      ? KeyboardLayouts.typableText(value)
+      : value.replaceAll(RegExp(r'\r\n?'), '\n');
+
   Future<void> _sendTypingBox() async {
     if (_typingText || !_keyboardInputFocused) return;
-    final text = KeyboardLayouts.typableText(_typingBoxController.text);
+    final text = _normalizeText(_typingBoxController.text);
     if (text.isEmpty) return;
     _setTypingBoxText(text);
 
     final typed = await _typeText(text, _TextSource.typingBox);
     if (typed == null || !mounted) return;
     final current = _typingBoxController.text;
-    if (current.startsWith(text.substring(0, typed))) {
-      _setTypingBoxText(current.substring(typed));
+    final sent = String.fromCharCodes(text.runes.take(typed));
+    if (current.startsWith(sent)) {
+      _setTypingBoxText(current.substring(sent.length));
     }
   }
 
@@ -1198,14 +1419,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   Future<int?> _typeText(String text, _TextSource source) async {
     final messenger = ScaffoldMessenger.of(context);
 
-    final connection = ref.read(connectionStateProvider);
-    if (!connection.isConnected) {
+    final lan = _lan;
+    final connected = lan == null
+        ? ref.read(connectionStateProvider).isConnected
+        : lan.status == LanStatus.ready;
+    if (!connected) {
       messenger.showSnackBar(
-        const SnackBar(
-          content: Text("No Bluetooth host connected"),
+        SnackBar(
+          content: Text(
+            lan == null
+                ? 'No Bluetooth host connected'
+                : 'Connect to Cheese Board first.',
+          ),
           backgroundColor: Colors.redAccent,
           behavior: SnackBarBehavior.floating,
-          duration: Duration(seconds: 2),
+          duration: const Duration(seconds: 2),
         ),
       );
       return null;
@@ -1214,8 +1442,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final chars = text.runes.map(String.fromCharCode).toList();
     final unsupported = <String>{};
     for (final char in chars) {
-      if (!KeyboardLayouts.charToScancode.containsKey(char) &&
-          !KeyboardLayouts.shiftCharToScancode.containsKey(char)) {
+      final code = char.runes.first;
+      final supported = lan == null
+          ? KeyboardLayouts.charToScancode.containsKey(char) ||
+                KeyboardLayouts.shiftCharToScancode.containsKey(char)
+          : code == 9 ||
+                code == 10 ||
+                (code >= 32 && (code < 127 || code > 159));
+      if (!supported) {
         unsupported.add(char);
       }
     }
@@ -1298,11 +1532,23 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       reportFailed =
           restoreKeyboard && !await _sendKeyboardBytes(releaseReport);
 
-      for (final char in chars) {
+      while (typedCount < chars.length) {
         if (reportFailed || _cancelTypingRequested || !sessionIsCurrent()) {
           break;
         }
+        if (lan != null) {
+          final end = (typedCount + 64).clamp(0, chars.length);
+          if (!await lan.text(chars.sublist(typedCount, end).join())) {
+            reportFailed = true;
+            break;
+          }
+          typedCount = end;
+          statusNotifier.value =
+              "${source.progress} $typedCount/${chars.length}...";
+          continue;
+        }
 
+        final char = chars[typedCount];
         final unshiftedScancode = KeyboardLayouts.charToScancode[char];
         final pressReport = List<int>.filled(8, 0)
           ..[0] = unshiftedScancode == null ? 0x02 : 0
@@ -1507,13 +1753,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
 
   Widget _buildAccessoryKey(String label, int scancode) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4.0),
+      padding: EdgeInsets.symmetric(horizontal: _iosKeyboard ? 3 : 4),
       child: GestureDetector(
         onTap: () async {
           await _queueKeyStroke(scancode);
         },
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: EdgeInsets.symmetric(horizontal: _iosKeyboard ? 10 : 12),
           decoration: BoxDecoration(
             color: context.palette.surface,
             borderRadius: BorderRadius.circular(8),
@@ -1538,12 +1784,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
   Widget _buildAccessoryModifier(String label, int mask, Color glowColor) {
     bool isActive = (_modifiersBitmask & mask) != 0;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4.0),
+      padding: EdgeInsets.symmetric(horizontal: _iosKeyboard ? 3 : 4),
       child: GestureDetector(
         onTap: () => _enqueueKeyboardOperation(() => _toggleModifier(mask)),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 100),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: EdgeInsets.symmetric(horizontal: _iosKeyboard ? 10 : 12),
           decoration: BoxDecoration(
             color: isActive ? context.palette.ink : context.palette.surface,
             borderRadius: BorderRadius.circular(8),
@@ -1576,7 +1822,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     Color? borderColor,
   }) {
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4.0),
+      padding: EdgeInsets.symmetric(horizontal: _iosKeyboard ? 3 : 4),
       child: GestureDetector(
         onTap: onTap,
         child: Container(
@@ -1600,7 +1846,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       width: 1.5,
       height: 24,
       color: context.palette.ink.withValues(alpha: 0.08),
-      margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+      margin: EdgeInsets.symmetric(
+        horizontal: _iosKeyboard ? 4 : 6,
+        vertical: 8,
+      ),
     );
   }
 
@@ -1621,13 +1870,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       trackball:
           settings.trackball &&
           _keyboardInputFocused &&
-          _isRegistered &&
+          (_lan != null || _isRegistered) &&
           hostAddress != null,
       trackballFriction: settings.trackballFriction,
-      onReport: ({required dx, required dy, required wheel}) {
-        _sendReport(buttons: _lastButtonsState, dx: dx, dy: dy, wheel: wheel);
-      },
-      onTap: _tapClick,
+      onReport: _mouse.move,
+      onTap: _mouse.tap,
     );
   }
 
@@ -1635,60 +1882,59 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     CouchMouseSettings settings,
     String? hostAddress,
   ) {
+    const sidePadding = 16.0;
+    final mouseEnabled = _lan == null || hostAddress != null;
+    final showKeyboard = _iosKeyboard
+        ? _keyboardMode
+        : _builtInKeyboardActive || (_typingBox && _keyboardMode);
     return Stack(
       children: [
         Column(
           children: [
-            ConnectionDashboard(
-              compact: false,
-              isRegistered: _isRegistered,
-              onTap: _showBluetoothDevicesBottomSheet,
-            ),
+            _connectionDashboard(compact: false),
             Expanded(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16.0),
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    return Row(
-                      children: [
-                        Expanded(
-                          child: _buildTrackpad(
-                            height: constraints.maxHeight,
-                            borderOpacity: 0.1,
-                            settings: settings,
-                            hostAddress: hostAddress,
+                padding: const EdgeInsets.symmetric(horizontal: sidePadding),
+                child: IgnorePointer(
+                  ignoring: !mouseEnabled,
+                  child: LayoutBuilder(
+                    builder: (context, constraints) {
+                      return Row(
+                        children: [
+                          Expanded(
+                            child: _buildTrackpad(
+                              height: constraints.maxHeight,
+                              borderOpacity: 0.1,
+                              settings: settings,
+                              hostAddress: hostAddress,
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: 12),
-                        ScrollWheel(
-                          height: constraints.maxHeight,
-                          scrollSensitivity: _scrollSensitivity,
-                          invertScroll: _invertTwoFingerScroll,
-                          scrollMomentum: _scrollMomentum,
-                          onScroll: (wheel) {
-                            _sendReport(
-                              buttons: _lastButtonsState,
-                              dx: 0,
-                              dy: 0,
-                              wheel: wheel,
-                            );
-                          },
-                        ),
-                      ],
-                    );
-                  },
+                          const SizedBox(width: 12),
+                          ScrollWheel(
+                            key: _lan == null ? null : ValueKey(hostAddress),
+                            height: constraints.maxHeight,
+                            scrollSensitivity: _scrollSensitivity,
+                            invertScroll: _invertTwoFingerScroll,
+                            scrollMomentum: _scrollMomentum,
+                            onScroll: (wheel) =>
+                                _mouse.move(dx: 0, dy: 0, wheel: wheel),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
                 ),
               ),
             ),
-            if (_builtInKeyboardActive || (_typingBox && _keyboardMode)) ...[
-              const SizedBox(height: 16),
+            if (showKeyboard) ...[
+              if (_iosKeyboard)
+                _typingBox
+                    ? _buildTypingBox()
+                    : _buildLiveTextField(visible: true)
+              else
+                const SizedBox(height: 16),
               _buildKeyboardAccessoryBar(),
-              if (_typingBox)
-                TypingBox(
-                  controller: _typingBoxController,
-                  focusNode: _builtInKeyboardFocusNode,
-                  onSend: _sendTypingBox,
-                ),
+              if (!_iosKeyboard && _typingBox) _buildTypingBox(),
             ] else
               GestureDetector(
                 behavior: HitTestBehavior.translucent,
@@ -1708,57 +1954,43 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                     }
                   }
                 },
-                onHorizontalDragStart: (details) {
-                  _horizontalSwipeDragDistance = 0.0;
-                },
-                onHorizontalDragUpdate: (details) {
-                  if (details.primaryDelta != null) {
-                    _horizontalSwipeDragDistance += details.primaryDelta!;
-                    if (_horizontalSwipeDragDistance > 30.0) {
-                      _scaffoldKey.currentState?.openDrawer();
-                      _horizontalSwipeDragDistance = 0.0;
-                    }
-                  }
-                },
                 child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-                  child: ClickButtons(
-                    height: 95,
-                    fontSize: 13,
-                    compact: false,
-                    leftActive: _leftActive,
-                    rightActive: _rightActive,
-                    onLeftTapDown: (_) {
-                      setState(() => _leftActive = true);
-                      _sendReport(buttons: 0x01, dx: 0, dy: 0);
-                    },
-                    onLeftTapUp: (_) {
-                      setState(() => _leftActive = false);
-                      _sendReport(buttons: 0x00, dx: 0, dy: 0);
-                    },
-                    onLeftTapCancel: () {
-                      setState(() => _leftActive = false);
-                      _sendReport(buttons: 0x00, dx: 0, dy: 0);
-                    },
-                    onRightTapDown: (_) {
-                      setState(() => _rightActive = true);
-                      _sendReport(buttons: 0x02, dx: 0, dy: 0);
-                    },
-                    onRightTapUp: (_) {
-                      setState(() => _rightActive = false);
-                      _sendReport(buttons: 0x00, dx: 0, dy: 0);
-                    },
-                    onRightTapCancel: () {
-                      setState(() => _rightActive = false);
-                      _sendReport(buttons: 0x00, dx: 0, dy: 0);
-                    },
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: sidePadding,
+                    vertical: 16,
+                  ),
+                  child: IgnorePointer(
+                    ignoring: !mouseEnabled,
+                    child: _buildClickButtons(compact: false),
                   ),
                 ),
               ),
           ],
         ),
-        if (!_typingBox)
-          Positioned(left: 0, top: 0, child: _buildHiddenTextField()),
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: sidePadding,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            excludeFromSemantics: true,
+            onHorizontalDragStart: (_) => _horizontalSwipeDragDistance = 0,
+            onHorizontalDragUpdate: (details) {
+              _horizontalSwipeDragDistance += details.primaryDelta!;
+              if (_horizontalSwipeDragDistance > 30) {
+                _scaffoldKey.currentState?.openDrawer();
+                _horizontalSwipeDragDistance = 0;
+              }
+            },
+          ),
+        ),
+        if (!_iosKeyboard && !_typingBox)
+          Positioned(
+            left: 0,
+            top: 0,
+            child: _buildLiveTextField(visible: false),
+          ),
       ],
     );
   }
@@ -1778,11 +2010,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
         ),
         child: Column(
           children: [
-            ConnectionDashboard(
-              compact: true,
-              isRegistered: _isRegistered,
-              onTap: _showBluetoothDevicesBottomSheet,
-            ),
+            _connectionDashboard(compact: true),
             Expanded(
               child: LayoutBuilder(
                 builder: (context, constraints) {
@@ -1802,14 +2030,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                         scrollSensitivity: _scrollSensitivity,
                         invertScroll: _invertTwoFingerScroll,
                         scrollMomentum: _scrollMomentum,
-                        onScroll: (wheel) {
-                          _sendReport(
-                            buttons: _lastButtonsState,
-                            dx: 0,
-                            dy: 0,
-                            wheel: wheel,
-                          );
-                        },
+                        onScroll: (wheel) =>
+                            _mouse.move(dx: 0, dy: 0, wheel: wheel),
                       ),
                     ],
                   );
@@ -1817,37 +2039,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
               ),
             ),
             const SizedBox(height: 8),
-            ClickButtons(
-              height: 50,
-              fontSize: 11,
-              compact: true,
-              leftActive: _leftActive,
-              rightActive: _rightActive,
-              onLeftTapDown: (_) {
-                setState(() => _leftActive = true);
-                _sendReport(buttons: 0x01, dx: 0, dy: 0);
-              },
-              onLeftTapUp: (_) {
-                setState(() => _leftActive = false);
-                _sendReport(buttons: 0x00, dx: 0, dy: 0);
-              },
-              onLeftTapCancel: () {
-                setState(() => _leftActive = false);
-                _sendReport(buttons: 0x00, dx: 0, dy: 0);
-              },
-              onRightTapDown: (_) {
-                setState(() => _rightActive = true);
-                _sendReport(buttons: 0x02, dx: 0, dy: 0);
-              },
-              onRightTapUp: (_) {
-                setState(() => _rightActive = false);
-                _sendReport(buttons: 0x00, dx: 0, dy: 0);
-              },
-              onRightTapCancel: () {
-                setState(() => _rightActive = false);
-                _sendReport(buttons: 0x00, dx: 0, dy: 0);
-              },
-            ),
+            _buildClickButtons(compact: true),
           ],
         ),
       ),
@@ -1987,20 +2179,22 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     );
   }
 
-  double _getEffectiveScrollSensitivity(double sliderValue) {
-    final double t = (sliderValue - 1.0) / 4.0;
-    return 0.05 + t * (3.0 - 0.05);
-  }
-
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
-    final hostAddress = ref.watch(
-      connectionStateProvider.select(
-        (state) => state.isConnected ? state.connectedDeviceAddress : null,
-      ),
-    );
-    final gamepadMode = ref.watch(gamepadModeProvider);
+    final lan = _lan;
+    final hostAddress = lan == null
+        ? ref.watch(
+            connectionStateProvider.select(
+              (state) =>
+                  state.isConnected ? state.connectedDeviceAddress : null,
+            ),
+          )
+        : lan.status == LanStatus.ready
+        ? lan.origin.authority
+        : null;
+    final gamepadMode =
+        ref.watch(gamepadModeProvider) && _lanGamepadIssue == null;
     ref.listen<bool>(gamepadModeProvider, (previous, next) {
       if (previous != next) _onGamepadModeChanged(next);
     });
@@ -2013,9 +2207,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     _trackpadOnLeft = settings.trackpadOnLeft;
     _keyboardKind = settings.keyboardKind;
     _invertTwoFingerScroll = settings.invertTwoFingerScroll;
-    _scrollSensitivity = _getEffectiveScrollSensitivity(
-      settings.scrollSensitivity,
-    );
+    _scrollSensitivity = settings.effectiveScrollSensitivity;
     _scrollMomentum = settings.scrollMomentum;
     _typingBox = settings.typingBox;
 
@@ -2027,7 +2219,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       return Scaffold(body: SafeArea(child: _buildPermissionsView()));
     }
 
-    if (!_walkthroughChecked && settings.tutorialStatus == 'none') {
+    if (lan == null &&
+        !_walkthroughChecked &&
+        settings.tutorialStatus == 'none') {
       _walkthroughChecked = true;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         WalkthroughDialog.show(context, isFirstStart: true);
@@ -2037,7 +2231,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     final orientation = MediaQuery.of(context).orientation;
     final viewInsetsBottom = MediaQuery.of(context).viewInsets.bottom;
 
-    if (orientation == Orientation.portrait) {
+    // iOS Safari can report transient zero insets while animating its toolbar.
+    // A direct tap on the visible text field also keeps focus within the browser
+    // gesture that opens the software keyboard.
+    if (!_iosKeyboard && orientation == Orientation.portrait) {
       if (_keyboardMode) {
         if (viewInsetsBottom > 0) {
           _keyboardDidOpen = true;
@@ -2058,7 +2255,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       WidgetsBinding.instance.addPostFrameCallback((_) {
         _builtInKeyboardFocusNode.unfocus();
       });
-    } else if (orientation == Orientation.portrait &&
+    } else if (!_iosKeyboard &&
+        orientation == Orientation.portrait &&
         _keyboardMode &&
         !_builtInKeyboardFocusNode.hasFocus) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2119,7 +2317,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 else if (orientation == Orientation.portrait)
                   IconButton(
                     icon: Icon(
-                      _builtInKeyboardActive
+                      (_iosKeyboard ? _keyboardMode : _builtInKeyboardActive)
                           ? CupertinoIcons.keyboard_chevron_compact_down
                           : CupertinoIcons.keyboard,
                       color: context.palette.ink,
@@ -2139,13 +2337,21 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
                 const SizedBox(width: 8),
               ],
             ),
+      drawerEnableOpenDragGesture:
+          orientation != Orientation.portrait || gamepadMode,
       drawer: showFullKeyboard
           ? null
           : ControlDrawer(
+              overLan: lan != null,
+              gamepadIssue: _lanGamepadIssue,
               holdLockActive: _holdLockActive,
               onShowWalkthrough: () {
                 _scaffoldKey.currentState?.closeDrawer();
-                WalkthroughDialog.show(context, isFirstStart: false);
+                WalkthroughDialog.show(
+                  context,
+                  isFirstStart: false,
+                  overLan: lan != null,
+                );
               },
               onExportSettings: () => _transferSettings(export: true),
               onImportSettings: () => _transferSettings(export: false),
@@ -2165,6 +2371,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
             ? GamepadModeView(
                 isRegistered: _isRegistered,
                 onConnectionTap: _showBluetoothDevicesBottomSheet,
+                lanDashboard: lan == null
+                    ? null
+                    : _connectionDashboard(compact: false),
                 onExit: () =>
                     ref.read(gamepadModeProvider.notifier).setEnabled(false),
               )

@@ -32,6 +32,10 @@ migrate_working_dir/
 .pub/
 /build/
 /coverage/
+/cheeseboard/web/*
+!/cheeseboard/web/.gitkeep
+/cheeseboard/*.syso
+/tools/safari/node_modules/
 
 # Symbolication related
 app.*.symbols

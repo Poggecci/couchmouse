@@ -11,13 +11,74 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:couchmouse/mouse_input.dart';
 import 'package:couchmouse/settings_providers.dart';
+import 'package:couchmouse/widgets/click_buttons.dart';
 
 import 'package:couchmouse/main.dart';
 
+import 'connected_home_screen.dart';
 import 'settings_test_support.dart';
 
 void main() {
+  testWidgets('Portrait Settings swipe begins outside the click buttons', (
+    tester,
+  ) async {
+    await pumpConnectedHomeScreen(tester, size: const Size(540, 960));
+    await tester.pumpAndSettle();
+    final reports = <List<Object?>>[];
+    const mouseChannel = MethodChannel('com.example.couchmouse/mouse');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(mouseChannel, (call) async {
+      if (call.method == 'buttons') {
+        reports.add(List<Object?>.from(call.arguments as List));
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mouseChannel, null));
+
+    final scaffold = tester.state<ScaffoldState>(find.byType(Scaffold));
+    const swipe = Offset(120, 0);
+    await tester.drag(find.text('LEFT CLICK'), swipe);
+    await tester.pumpAndSettle();
+    expect(scaffold.isDrawerOpen, isFalse);
+
+    reports.clear();
+    final buttons = tester.getRect(find.byType(ClickButtons));
+    await tester.dragFrom(Offset(buttons.left / 2, buttons.center.dy), swipe);
+    await tester.pumpAndSettle();
+    expect(scaffold.isDrawerOpen, isTrue);
+    expect(reports, isEmpty);
+  });
+
+  testWidgets('Immediate click buttons hold until the last contact ends', (
+    tester,
+  ) async {
+    final changes = <(int, bool)>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ClickButtons(
+            compact: false,
+            immediate: true,
+            leftActive: false,
+            rightActive: false,
+            onButtonChanged: (button, pressed) =>
+                changes.add((button, pressed)),
+          ),
+        ),
+      ),
+    );
+    final left = tester.getCenter(find.text('LEFT CLICK'));
+    final first = await tester.startGesture(left);
+    expect(changes, [(MouseInput.left, true)]);
+    final second = await tester.startGesture(left);
+    await first.up();
+    expect(changes, [(MouseInput.left, true)]);
+    await second.cancel();
+    expect(changes, [(MouseInput.left, true), (MouseInput.left, false)]);
+  });
+
   testWidgets('CouchMouse App smoke test', (WidgetTester tester) async {
     // Set a portrait mobile screen size (540x960 logical pixels)
     tester.view.physicalSize = const Size(1080, 1920);

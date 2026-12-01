@@ -113,8 +113,8 @@ CouchMouse appears as a generic HID gamepad, not as an Xbox or PlayStation contr
 
 **After updating to a version with gamepad support, unpair and re-pair CouchMouse on the host.** Hosts cache the old keyboard/mouse-only descriptor and won't see the gamepad until you re-pair.
 
-### iOS Support Limitation
-This approach cannot be ported to iOS. Apple's CoreBluetooth framework restricts third-party applications from registering or broadcasting standard Bluetooth HID service records (such as HID over GATT or Bluetooth Classic SDP profiles). Consequently, native, driverless keyboard and mouse emulation is not possible on iOS without jailbreaking, private APIs, or an external hardware micro-controller bridge (e.g., an ESP32 or Raspberry Pi Pico) to act as the physical peripheral.
+### iPhone Support
+The Android app uses the system Bluetooth HID Device profile. On iPhone, use [CouchMouse Web with Cheese Board](#couchmouse-web-with-cheese-board-on-windows) for mouse control over your local network.
 
 ### Required Permissions
 The app requests the following permissions at runtime:
@@ -165,6 +165,33 @@ The app requests the following permissions at runtime:
 
 In **Settings**, turn on **Advanced Settings** and choose **Export Settings** to save a binary CouchMouse backup (.pb) with Android’s file picker. On the new installation, turn on **Advanced Settings**, choose **Import Settings**, and select that file. Import replaces your global and per-computer Couch Mouse preferences, including Trackball, Trackball Friction, Gamepad Mode, and the gamepad report rate. Pair your computer in Android’s Bluetooth settings on the new phone.
 
+### CouchMouse Web with Cheese Board on Windows
+
+Cheese Board serves CouchMouse directly from your computer. The browser shares the Android app’s trackpad, keyboard layouts, rich typing box, clipboard action, and settings drawer. The settings backup format works in both clients.
+
+For clipboard text over the LAN, select **Paste**, paste into the field that opens, and select **Send**. Cheese Board sends the text to the focused Windows app, including Unicode characters.
+
+On iPhone or iPad, tap the CouchMouse keyboard icon, then tap the text field to open the system keyboard. The shortcut row stays open so you can tap the field again after dismissing the keyboard. To use CouchMouse without Safari’s address bar, open the Cheese Board page in Safari, then choose **Share → Add to Home Screen** and enable **Open as Web App** if offered. You may need to pair again when opening from the Home Screen.
+
+Build the Windows x64 executable and its bundled web assets with Flutter and Go installed.
+
+```powershell
+.\tools\build_cheeseboard.ps1
+.\build\cheeseboard\CheeseBoard.exe
+```
+
+1. Check the selected network and select **Start**. Cheese Board prefers a connected Ethernet or Wi-Fi adapter. A PC on Ethernet and a phone on Wi-Fi can connect when both are on the same LAN. The **Desktop-only test** option (`127.0.0.1`) is for a browser on the PC itself.
+2. Scan the QR code and compare the confirmation phrase on your phone and computer. Select **Approve** if they match or **Deny** if they differ. **New pairing code** shows a fresh QR code for another phone. If you open the address manually, tap the connection card and enter the pairing code shown in Cheese Board.
+3. CouchMouse retries interrupted connections automatically. If it cannot reconnect, check that both devices are on the same network and Cheese Board is running, then open the connection card and tap **Retry**. Use **Revoke** on the desktop to require a new pairing, or **Stop** to close the listener.
+
+Cheese Board uses HTTP on the local network. Pairing and input are unencrypted, so use a trusted network. If Windows Firewall asks for access, allow Cheese Board on the private network.
+
+Browser **Gamepad Mode** requires a secure context, so it is unavailable on a phone connected over LAN HTTP. On Windows, you can try it from the **Desktop-only test** address with a controller connected to the PC and a compatible ViGEmBus driver. [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0)
+
+### Cheese Board downloads for Windows, Linux, and macOS
+
+The **Build Cheese Board** action publishes platform-specific executables with CouchMouse Web bundled. Open a successful run and choose your platform under **Artifacts**. Linux and macOS use a terminal for pairing and approval. [Build runs](https://github.com/Poggecci/couchmouse/actions/workflows/build-cheeseboard.yml) · [Setup and local builds](cheeseboard/README.md)
+
 ### Linux: Cursor Lags or Stutters
 
 Linux computers also connect to your phone for call and media audio. On some phones, such as the Galaxy S25, this audio slows CouchMouse down. The cursor freezes while a sound plays, or lags by seconds until you reconnect.
@@ -207,3 +234,33 @@ Set the repository variable `ANDROID_SIGNING_CERT_SHA256` to the SHA-256 fingerp
 - Flutter tests: `flutter test`
 - Native JVM unit tests for the HID gamepad report, descriptor and input mapping (`android/app/src/test`): after `flutter build apk` has generated the Gradle wrapper, run `cd android && ./gradlew :app:testDebugUnitTest`
 - Manual hardware checklist for gamepad mode: [`docs/gamepad/TESTING.md`](docs/gamepad/TESTING.md)
+
+### Safari keyboard testing
+
+Use Flutter, Go, and Node.js 20 or newer. Run these commands from the repository root. Install the browser once per Playwright version.
+
+```sh
+npm --prefix tools/safari ci
+npm --prefix tools/safari exec -- playwright install webkit
+```
+
+After editing the web UI, rebuild it and run the keyboard check. It exercises the iPhone-sized layout, pairing, a simulated keyboard inset, first-character input, Unicode, Backspace, and reopening the field. Screenshots are saved under `build/safari/`.
+
+```sh
+flutter build web --no-web-resources-cdn --output cheeseboard/web
+npm --prefix tools/safari run check
+```
+
+Use **serve** for a manual check in iPhone Safari or Xcode’s iPhone Simulator. Open the pairing URL printed in the terminal. The fixture auto-approves the test session and logs keyboard reports and sample text. It uses a test input adapter with no Windows input injection. Browse to the new URL if the code expires, or restart **serve** to try a fresh session.
+
+```sh
+npm --prefix tools/safari run serve
+```
+
+On the same Mac as Simulator, use the default loopback address. For a Mac on the same network as Windows, run `node tools/safari/run.cjs serve --bind ADDRESS:8788` with the Windows LAN address. For an iPhone in [BrowserStack Live](https://www.browserstack.com/docs/live/get-started/launch-dashboard), run [BrowserStack Local](https://www.browserstack.com/docs/live/local-testing/set-up-local-testing) on the machine serving the fixture and use its iOS hostname alias.
+
+```sh
+node tools/safari/run.cjs serve --host bs-local.com
+```
+
+Tap CouchMouse’s keyboard button, tap the field, and watch where Safari places its address bar and software keyboard. Type a sample, tap the shortcut row, dismiss the keyboard, and reopen the field. Compare portrait and landscape. On an iPhone with Home Screen web apps available, repeat from the Home Screen icon to compare with the normal Safari tab. Playwright covers the page layout and input handling, while the manual check covers the browser chrome and keyboard animation.

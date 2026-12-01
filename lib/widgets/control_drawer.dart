@@ -8,6 +8,8 @@ import '../gamepad_state.dart';
 import '../keyboard_layouts.dart';
 
 class ControlDrawer extends ConsumerStatefulWidget {
+  final bool overLan;
+  final String? gamepadIssue;
   final bool holdLockActive;
   final void Function(bool) onHoldLockChanged;
   final VoidCallback onResetHidState;
@@ -18,6 +20,8 @@ class ControlDrawer extends ConsumerStatefulWidget {
 
   const ControlDrawer({
     super.key,
+    this.overLan = false,
+    this.gamepadIssue,
     required this.holdLockActive,
     required this.onHoldLockChanged,
     required this.onResetHidState,
@@ -387,12 +391,14 @@ class _ControlDrawerState extends ConsumerState<ControlDrawer> {
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                     child: Text(
-                      "Connecting to a computer\n\n"
-                      "1. Open your host device's (PC, Mac, Linux) standard Bluetooth (BT) settings.\n\n"
-                      "2. Unpair your phone from the host and unpair the host from your phone.\n\n"
-                      "3. Open the connection tab on the app (the bar with the Bluetooth ᛒ icon at its right) and press \"Make Discoverable\".\n\n"
-                      "4. Ensure host Bluetooth is ON and look for your phone name in the available devices list.\n\n"
-                      "5. Go through the pairing flow. After pairing, you should be connected. On subsequent app opens you can simply connect using the in-app paired devices menu.",
+                      widget.overLan
+                          ? 'Start Cheese Board, scan its QR code, and select Approve on your computer.'
+                          : "Connecting to a computer\n\n"
+                                "1. Open your host device's (PC, Mac, Linux) standard Bluetooth (BT) settings.\n\n"
+                                "2. Unpair your phone from the host and unpair the host from your phone.\n\n"
+                                "3. Open the connection tab on the app (the bar with the Bluetooth ᛒ icon at its right) and press \"Make Discoverable\".\n\n"
+                                "4. Ensure host Bluetooth is ON and look for your phone name in the available devices list.\n\n"
+                                "5. Go through the pairing flow. After pairing, you should be connected. On subsequent app opens you can simply connect using the in-app paired devices menu.",
                       style: TextStyle(
                         fontSize: 11,
                         color: context.palette.ink.withValues(alpha: 0.65),
@@ -441,18 +447,20 @@ class _ControlDrawerState extends ConsumerState<ControlDrawer> {
                     ),
 
                     _buildDivider(),
-
                     _buildSettingsRow(
                       title: "Gamepad Mode",
                       subtitle:
+                          widget.gamepadIssue ??
                           "Send this device's physical controls as a gamepad",
                       control: Switch.adaptive(
                         key: const Key('gamepadModeSwitch'),
                         activeThumbColor: context.palette.ink,
-                        value: gamepadMode,
-                        onChanged: (value) => ref
-                            .read(gamepadModeProvider.notifier)
-                            .setEnabled(value),
+                        value: gamepadMode && widget.gamepadIssue == null,
+                        onChanged: widget.gamepadIssue != null
+                            ? null
+                            : (value) => ref
+                                  .read(gamepadModeProvider.notifier)
+                                  .setEnabled(value),
                       ),
                     ),
 
@@ -512,7 +520,7 @@ class _ControlDrawerState extends ConsumerState<ControlDrawer> {
                         size: 20,
                       ),
                       title: const Text(
-                        "Reset HID Profile State",
+                        "Release held inputs",
                         style: TextStyle(
                           fontSize: 14,
                           fontWeight: FontWeight.w600,
@@ -523,7 +531,7 @@ class _ControlDrawerState extends ConsumerState<ControlDrawer> {
                         widget.onResetHidState();
                         Navigator.pop(context);
                         _showSnackBar(
-                          "Bluetooth Keyboard/Mouse State Reset",
+                          "Released held inputs",
                           const Duration(seconds: 1),
                         );
                       },

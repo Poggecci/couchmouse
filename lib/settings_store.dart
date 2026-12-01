@@ -1,5 +1,8 @@
+import 'dart:convert';
+
 import 'package:flutter/services.dart';
 import 'package:protobuf/protobuf.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'generated/couchmouse_settings.pb.dart';
 
@@ -24,6 +27,25 @@ class SettingsStore {
       bytes == null ? PortableSettings() : _decode(bytes),
       (bytes) => channel.invokeMethod<void>('writeSettings', bytes),
     );
+  }
+
+  static SettingsStore openWeb(SharedPreferences preferences) {
+    const key = 'lan_mouse_settings';
+    final saved = preferences.getString(key);
+    PortableSettings settings;
+    try {
+      settings = saved == null
+          ? PortableSettings()
+          : _decode(base64Decode(saved));
+    } on FormatException {
+      // Old or damaged browser storage should not block the trackpad.
+      settings = PortableSettings();
+    }
+    return SettingsStore(settings, (bytes) async {
+      if (!await preferences.setString(key, base64Encode(bytes))) {
+        throw StateError('Could not save browser settings.');
+      }
+    });
   }
 
   Future<void> edit(void Function(PortableSettings) edit) => _write(() {
