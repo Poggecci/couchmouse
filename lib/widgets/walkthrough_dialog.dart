@@ -283,10 +283,10 @@ class _WalkthroughDialogState extends ConsumerState<WalkthroughDialog>
     final steps = [
       (
         title: widget.overLan
-            ? '1. Connect to Cheese Board'
+            ? '1. Connect to CheeseBoard'
             : '1. Bluetooth Connection',
         description: widget.overLan
-            ? '• Start Cheese Board on your computer.\n'
+            ? '• Start CheeseBoard on your computer.\n'
                   '• Scan its QR code with your phone.\n'
                   '• Select Approve on your computer.\n'
                   '• Tap the connection card if you need to reconnect.'

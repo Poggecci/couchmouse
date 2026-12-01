@@ -19,7 +19,7 @@ func main() {
 	startLAN := flag.Bool("start-lan", false, "start listening on the selected LAN adapter at launch")
 	flag.Parse()
 	if err := run(*port, *startLAN); err != nil {
-		walk.MsgBox(nil, "Cheese Board", err.Error(), walk.MsgBoxIconError)
+		walk.MsgBox(nil, "CheeseBoard", err.Error(), walk.MsgBoxIconError)
 	}
 }
 
@@ -34,7 +34,7 @@ func run(port int, startLAN bool) error {
 func desktop(port int, assets fs.FS, startLAN bool) error {
 	addresses := networkAddresses()
 	if startLAN && addresses[0].ip.IsLoopback() {
-		return errors.New("No LAN address is available. Connect this PC to Ethernet or Wi-Fi and reopen Cheese Board.")
+		return errors.New("No LAN address is available. Connect this PC to Ethernet or Wi-Fi and reopen CheeseBoard.")
 	}
 	labels := make([]string, len(addresses))
 	for i, address := range addresses {
@@ -146,7 +146,7 @@ func desktop(port int, assets fs.FS, startLAN bool) error {
 		refresh()
 	}
 	showError := func(err error) {
-		walk.MsgBox(window, "Cheese Board", err.Error(), walk.MsgBoxIconError)
+		walk.MsgBox(window, "CheeseBoard", err.Error(), walk.MsgBoxIconError)
 	}
 	decide := func(approved bool) {
 		if receiver != nil {
@@ -188,7 +188,7 @@ func desktop(port int, assets fs.FS, startLAN bool) error {
 		refresh()
 	}
 	form := declarative.MainWindow{
-		AssignTo: &window, Title: "Cheese Board", Size: declarative.Size{Width: 500, Height: 460},
+		AssignTo: &window, Title: "CheeseBoard", Size: declarative.Size{Width: 500, Height: 460},
 		MinSize: declarative.Size{Width: 460, Height: 420}, Layout: declarative.VBox{},
 		Children: []declarative.Widget{
 			declarative.Label{Text: "Network for your phone"},

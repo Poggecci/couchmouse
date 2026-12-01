@@ -49,7 +49,7 @@ try {
     go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -manifest app.manifest -o $resource
     if ($LASTEXITCODE -ne 0) { throw 'Could not embed the Windows manifest.' }
     go build -trimpath -ldflags '-H=windowsgui' -o (Join-Path $output 'CheeseBoard.exe') .
-    if ($LASTEXITCODE -ne 0) { throw 'Cheese Board build failed.' }
+    if ($LASTEXITCODE -ne 0) { throw 'CheeseBoard build failed.' }
 } finally {
     Pop-Location
     if (Test-Path -LiteralPath $resource) { Remove-Item -LiteralPath $resource }

@@ -90,7 +90,7 @@ func openDesktop(b *board) (func(), error) {
 	desktop := &macDesktop{}
 	if !desktop.available() {
 		C.CGRequestPostEventAccess()
-		return nil, errors.New("allow Cheese Board to control the Mac in Privacy & Security > Accessibility, then restart it")
+		return nil, errors.New("allow CheeseBoard to control the Mac in Privacy & Security > Accessibility, then restart it")
 	}
 	b.mouse, b.keyboard = desktop, desktop
 	b.wheelUnits = 40 // Quartz accepts pixel distances for smooth scrolling.

@@ -27,7 +27,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := runTerminal(ctx, *ip, *port); err != nil {
-		fmt.Fprintln(os.Stderr, "Cheese Board:", err)
+		fmt.Fprintln(os.Stderr, "CheeseBoard:", err)
 		os.Exit(1)
 	}
 }
@@ -58,7 +58,7 @@ func runTerminal(ctx context.Context, address string, port int) error {
 	served := make(chan error, 1)
 	go func() { served <- s.Serve(listener) }()
 
-	fmt.Println("Cheese Board is listening at", b.origin)
+	fmt.Println("CheeseBoard is listening at", b.origin)
 	if !ip.IsLoopback() {
 		fmt.Println("Use a trusted local network. Pairing and input are unencrypted.")
 	}

@@ -5,7 +5,7 @@
     "display": "standalone",
     "background_color": "#0175C2",
     "theme_color": "#0175C2",
-    "description": "Use your phone as a trackpad for a computer running Cheese Board.",
+    "description": "Use your phone as a trackpad for a computer running CheeseBoard.",
     "prefer_related_applications": false,
     "icons": [
         {

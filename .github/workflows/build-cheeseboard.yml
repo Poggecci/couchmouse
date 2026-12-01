@@ -1,4 +1,4 @@
-name: Build Cheese Board
+name: Build CheeseBoard
 
 on:
   workflow_dispatch:

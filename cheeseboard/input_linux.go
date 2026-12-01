@@ -19,7 +19,7 @@ type x11Desktop struct {
 
 func openDesktop(b *board) (func(), error) {
 	if os.Getenv("XDG_SESSION_TYPE") == "wayland" || os.Getenv("WAYLAND_DISPLAY") != "" {
-		return nil, errors.New("Cheese Board needs a Linux Xorg session")
+		return nil, errors.New("CheeseBoard needs a Linux Xorg session")
 	}
 	conn, err := xgb.NewConn()
 	if err != nil {

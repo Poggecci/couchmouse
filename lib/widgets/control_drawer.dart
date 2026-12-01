@@ -392,7 +392,7 @@ class _ControlDrawerState extends ConsumerState<ControlDrawer> {
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                     child: Text(
                       widget.overLan
-                          ? 'Start Cheese Board, scan its QR code, and select Approve on your computer.'
+                          ? 'Start CheeseBoard, scan its QR code, and select Approve on your computer.'
                           : "Connecting to a computer\n\n"
                                 "1. Open your host device's (PC, Mac, Linux) standard Bluetooth (BT) settings.\n\n"
                                 "2. Unpair your phone from the host and unpair the host from your phone.\n\n"

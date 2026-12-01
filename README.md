@@ -19,7 +19,7 @@
 
 ---
 
-For phone browser control over your local network, see [Cheese Board](#cheese-board).
+For phone browser control over your local network, see [CheeseBoard](#cheeseboard).
 
 ## Features
 
@@ -115,7 +115,7 @@ CouchMouse appears as a generic HID gamepad, not as an Xbox or PlayStation contr
 **After updating to a version with gamepad support, unpair and re-pair CouchMouse on the host.** Hosts cache the old keyboard/mouse-only descriptor and won't see the gamepad until you re-pair.
 
 ### iPhone Support
-The Android app uses the system Bluetooth HID Device profile. On iPhone, use [CouchMouse Web with Cheese Board](#cheese-board) for mouse control over your local network.
+The Android app uses the system Bluetooth HID Device profile. On iPhone, use [CouchMouse Web with CheeseBoard](#cheeseboard) for mouse control over your local network.
 
 ### Required Permissions
 The app requests the following permissions at runtime:
@@ -172,21 +172,25 @@ If Android still cannot register the app, tap **Phone recovery steps**. On the G
 
 In **Settings**, turn on **Advanced Settings** and choose **Export Settings** to save a binary CouchMouse backup (.pb) with Android’s file picker. On the new installation, turn on **Advanced Settings**, choose **Import Settings**, and select that file. Import replaces your global and per-computer Couch Mouse preferences, including Trackball, Trackball Friction, Gamepad Mode, and the gamepad report rate. Pair your computer in Android’s Bluetooth settings on the new phone.
 
-### Cheese Board
+<a name="cheese-board"></a>
 
-**Work in progress.** Cheese Board runs on the computer you want to control and serves CouchMouse Web to your phone’s browser. The browser shares the Android app’s trackpad, keyboard layouts, rich typing box, clipboard action, and settings drawer. The settings backup format works in both clients.
+### CheeseBoard
+
+**Work in progress.** CheeseBoard runs on the computer you want to control and serves CouchMouse Web to your phone’s browser. The browser shares the Android app’s trackpad, keyboard layouts, rich typing box, clipboard action, and settings drawer. The settings backup format works in both clients.
 
 Download the package for Windows x64, Linux x64 or Arm64, or macOS Intel or Apple silicon. [Release downloads](https://github.com/Poggecci/couchmouse/releases/latest) · [GitHub Actions artifacts](https://github.com/Poggecci/couchmouse/actions/workflows/build-cheeseboard.yml)
 
-Connect the computer and phone to the same trusted local network. Start Cheese Board, scan its QR code with your phone, and approve the request on the computer if the confirmation phrases match. Pairing and input are unencrypted over LAN HTTP.
+Connect the computer and phone to the same trusted local network. Start CheeseBoard, scan its QR code with your phone, and approve the request on the computer if the confirmation phrases match. Pairing and input are unencrypted over LAN HTTP.
 
 Windows has a pairing window. Linux and macOS use the terminal. Linux supports mouse and keyboard input on Xorg, and macOS requires Accessibility permission for desktop input. [Platform setup and local builds](cheeseboard/README.md)
 
-#### CouchMouse Web with Cheese Board on Windows
+<a name="couchmouse-web-with-cheese-board-on-windows"></a>
 
-For clipboard text over the LAN, select **Paste**, paste into the field that opens, and select **Send**. Cheese Board sends the text to the focused Windows app, including Unicode characters.
+#### CouchMouse Web with CheeseBoard on Windows
 
-On iPhone or iPad, tap the CouchMouse keyboard icon, then tap the text field to open the system keyboard. The shortcut row stays open so you can tap the field again after dismissing the keyboard. To use CouchMouse without Safari’s address bar, open the Cheese Board page in Safari, then choose **Share → Add to Home Screen** and enable **Open as Web App** if offered. You may need to pair again when opening from the Home Screen.
+For clipboard text over the LAN, select **Paste**, paste into the field that opens, and select **Send**. CheeseBoard sends the text to the focused Windows app, including Unicode characters.
+
+On iPhone or iPad, tap the CouchMouse keyboard icon, then tap the text field to open the system keyboard. The shortcut row stays open so you can tap the field again after dismissing the keyboard. To use CouchMouse without Safari’s address bar, open the CheeseBoard page in Safari, then choose **Share → Add to Home Screen** and enable **Open as Web App** if offered. You may need to pair again when opening from the Home Screen.
 
 Extract the Windows package and open `CheeseBoard.exe`. To build and run it from source, install Flutter and Go and run these commands from the repository root.
 
@@ -195,11 +199,11 @@ Extract the Windows package and open `CheeseBoard.exe`. To build and run it from
 .\build\cheeseboard\CheeseBoard.exe
 ```
 
-1. Check the selected network and select **Start**. Cheese Board prefers a connected Ethernet or Wi-Fi adapter. A PC on Ethernet and a phone on Wi-Fi can connect when both are on the same LAN. The **Desktop-only test** option (`127.0.0.1`) is for a browser on the PC itself.
-2. Scan the QR code and compare the confirmation phrase on your phone and computer. Select **Approve** if they match or **Deny** if they differ. **New pairing code** shows a fresh QR code for another phone. If you open the address manually, tap the connection card and enter the pairing code shown in Cheese Board.
-3. CouchMouse retries interrupted connections automatically. If it cannot reconnect, check that both devices are on the same network and Cheese Board is running, then open the connection card and tap **Retry**. Use **Revoke** on the desktop to require a new pairing, or **Stop** to close the listener.
+1. Check the selected network and select **Start**. CheeseBoard prefers a connected Ethernet or Wi-Fi adapter. A PC on Ethernet and a phone on Wi-Fi can connect when both are on the same LAN. The **Desktop-only test** option (`127.0.0.1`) is for a browser on the PC itself.
+2. Scan the QR code and compare the confirmation phrase on your phone and computer. Select **Approve** if they match or **Deny** if they differ. **New pairing code** shows a fresh QR code for another phone. If you open the address manually, tap the connection card and enter the pairing code shown in CheeseBoard.
+3. CouchMouse retries interrupted connections automatically. If it cannot reconnect, check that both devices are on the same network and CheeseBoard is running, then open the connection card and tap **Retry**. Use **Revoke** on the desktop to require a new pairing, or **Stop** to close the listener.
 
-If Windows Firewall asks for access, allow Cheese Board on the private network.
+If Windows Firewall asks for access, allow CheeseBoard on the private network.
 
 Browser **Gamepad Mode** requires a secure context, so it is unavailable on a phone connected over LAN HTTP. On Windows, you can try it from the **Desktop-only test** address with a controller connected to the PC and a compatible ViGEmBus driver. [ViGEmBus driver](https://github.com/nefarius/ViGEmBus/releases/tag/v1.22.0)
 

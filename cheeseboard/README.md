@@ -1,6 +1,6 @@
-# Cheese Board
+# CheeseBoard
 
-Cheese Board serves CouchMouse Web from the computer you want to control. Keep the phone and computer on the same local network. Open a successful **Build Cheese Board** run and download the artifact for your system. [GitHub Actions builds](https://github.com/Poggecci/couchmouse/actions/workflows/build-cheeseboard.yml)
+CheeseBoard serves CouchMouse Web from the computer you want to control. Keep the phone and computer on the same local network. Open a successful **Build CheeseBoard** run and download the artifact for your system. [GitHub Actions builds](https://github.com/Poggecci/couchmouse/actions/workflows/build-cheeseboard.yml)
 
 | Platform | Artifact | Desktop input |
 | --- | --- | --- |
@@ -10,9 +10,9 @@ Cheese Board serves CouchMouse Web from the computer you want to control. Keep t
 
 ## Run and pair
 
-On Windows, extract and open `CheeseBoard.exe`, choose the network adapter, and select **Start**. Scan the QR code and compare the confirmation phrases shown on the phone and desktop. Select **Approve** if they match or **Deny** if they differ. [Windows setup and ViGEmBus](../README.md#couchmouse-web-with-cheese-board-on-windows)
+On Windows, extract and open `CheeseBoard.exe`, choose the network adapter, and select **Start**. Scan the QR code and compare the confirmation phrases shown on the phone and desktop. Select **Approve** if they match or **Deny** if they differ. [Windows setup and ViGEmBus](../README.md#couchmouse-web-with-cheeseboard-on-windows)
 
-On Linux or macOS, extract the `.tar.gz` inside the downloaded artifact and open a terminal in its directory. On macOS, allow Cheese Board or your terminal in **System Settings → Privacy & Security → Accessibility** when prompted. [Apple Accessibility permissions](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac)
+On Linux or macOS, extract the `.tar.gz` inside the downloaded artifact and open a terminal in its directory. On macOS, allow CheeseBoard or your terminal in **System Settings → Privacy & Security → Accessibility** when prompted. [Apple Accessibility permissions](https://support.apple.com/guide/mac-help/allow-accessibility-apps-to-access-your-mac-mh43185/mac)
 
 Run with your computer's private LAN IPv4 address.
 

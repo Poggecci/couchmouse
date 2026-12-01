@@ -59,14 +59,14 @@ class _LanConnectionSheetState extends State<LanConnectionSheet> {
           builder: (context, _) {
             final status = connection.status;
             return WebConnectionPanel(
-              title: 'Cheese Board',
+              title: 'CheeseBoard',
               description:
                   connection.error ??
                   switch (status) {
                     LanStatus.pairing =>
-                      'Scan the QR code in Cheese Board, or enter the code shown on your computer.',
+                      'Scan the QR code in CheeseBoard, or enter the code shown on your computer.',
                     LanStatus.awaitingApproval =>
-                      'Compare this phrase with Cheese Board on your computer. Select Approve there only if both phrases match.',
+                      'Compare this phrase with CheeseBoard on your computer. Select Approve there only if both phrases match.',
                     LanStatus.ready =>
                       'Connected to ${connection.origin.authority}',
                     LanStatus.disconnected =>

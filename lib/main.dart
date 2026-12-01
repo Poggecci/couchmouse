@@ -772,13 +772,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       isRegistered: status != LanStatus.disconnected,
       connected: status == LanStatus.ready,
       title: switch (status) {
-        LanStatus.pairing => 'Pair with Cheese Board',
+        LanStatus.pairing => 'Pair with CheeseBoard',
         LanStatus.awaitingApproval =>
           compact ? 'Match ${lan.pairingPhrase}' : lan.pairingPhrase,
         LanStatus.ready => 'Connected',
         LanStatus.disconnected =>
           lan.error == null
-              ? 'Connect to Cheese Board'
+              ? 'Connect to CheeseBoard'
               : 'Connection interrupted',
         LanStatus.connecting => 'Connecting…',
         LanStatus.reconnecting => 'Reconnecting…',
@@ -786,16 +786,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
       description:
           lan.error ??
           switch (status) {
-            LanStatus.pairing => 'Scan the QR code in Cheese Board',
+            LanStatus.pairing => 'Scan the QR code in CheeseBoard',
             LanStatus.awaitingApproval =>
-              'Match this phrase in Cheese Board on your computer',
-            LanStatus.ready => 'Cheese Board · ${lan.origin.authority}',
+              'Match this phrase in CheeseBoard on your computer',
+            LanStatus.ready => 'CheeseBoard · ${lan.origin.authority}',
             LanStatus.disconnected => 'Tap to connect',
             LanStatus.connecting ||
-            LanStatus.reconnecting => 'Connecting to Cheese Board',
+            LanStatus.reconnecting => 'Connecting to CheeseBoard',
           },
       icon: Icons.desktop_windows_rounded,
-      tooltip: 'Cheese Board connection',
+      tooltip: 'CheeseBoard connection',
       onTap: () => showModalBottomSheet<void>(
         context: context,
         isScrollControlled: true,
@@ -905,9 +905,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
     if (lan == null) return null;
     return browserGamepadIssue ??
         (lan.status != LanStatus.ready
-            ? 'Connect to Cheese Board first.'
+            ? 'Connect to CheeseBoard first.'
             : !lan.supportsGamepad
-            ? 'Cheese Board needs a compatible ViGEmBus driver.'
+            ? 'CheeseBoard needs a compatible ViGEmBus driver.'
             : null);
   }
 
@@ -1461,7 +1461,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen>
           content: Text(
             lan == null
                 ? 'No Bluetooth host connected'
-                : 'Connect to Cheese Board first.',
+                : 'Connect to CheeseBoard first.',
           ),
           backgroundColor: Colors.redAccent,
           behavior: SnackBarBehavior.floating,

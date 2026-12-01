@@ -149,7 +149,7 @@ class LanInput extends ChangeNotifier implements MouseOutput {
           _update(
             LanStatus.pairing,
             status == LanStatus.reconnecting
-                ? 'This pairing ended. Scan the QR code in Cheese Board to pair again.'
+                ? 'This pairing ended. Scan the QR code in CheeseBoard to pair again.'
                 : null,
           );
         } else {
@@ -168,9 +168,9 @@ class LanInput extends ChangeNotifier implements MouseOutput {
         _update(
           LanStatus.disconnected,
           reachedBoard
-              ? 'Cheese Board answered, but the trackpad could not connect. '
+              ? 'CheeseBoard answered, but the trackpad could not connect. '
                     'Unlock the computer, close other CouchMouse tabs, and tap Retry.'
-              : 'Could not reach Cheese Board. Check that it is running and both '
+              : 'Could not reach CheeseBoard. Check that it is running and both '
                     'devices are on the same network, then tap Retry.',
         );
         return;
@@ -212,16 +212,16 @@ class LanInput extends ChangeNotifier implements MouseOutput {
         _update(
           LanStatus.pairing,
           result.statusCode == 408
-              ? 'Approval timed out. Scan the current QR code in Cheese Board.'
+              ? 'Approval timed out. Scan the current QR code in CheeseBoard.'
               : 'Pairing was declined or the code expired. Scan the current QR '
-                    'code in Cheese Board.',
+                    'code in CheeseBoard.',
         );
       }
     } catch (_) {
       if (generation == _generation) {
         _update(
           LanStatus.pairing,
-          'Pairing was interrupted. Scan the current QR code in Cheese Board.',
+          'Pairing was interrupted. Scan the current QR code in CheeseBoard.',
         );
       }
     }
